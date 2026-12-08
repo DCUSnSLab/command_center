@@ -439,6 +439,8 @@ class SequentialPlannerNode(Node):
             else:
                 gn.heading_deg = float(node_data.get('Heading', 0.0))
             gn.source = str(node_data.get('src', 'slam'))
+            # 구역(Zone) — map_provider 와 같은 규약: Node.Zone 문자열 그대로, 없으면 빈 값(소비자가 sidewalk 로 간주)
+            gn.zone = str(node_data.get('Zone', ''))
             map_data.nodes.append(gn)
 
         for link_data in self.links_data:

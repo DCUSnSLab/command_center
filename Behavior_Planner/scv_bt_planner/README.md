@@ -26,7 +26,12 @@ SCV 행동 플래너의 BehaviorTree.CPP(v4) 신축본. `simple_behavior_planner
 ## 지도 확장
 
 graph.json Node 에 `"Zone": "sidewalk"|"road"|"crosswalk"|"shared_road"|"gps_denied"` 를 넣는다.
-없으면 sidewalk → simple BP 와 같은 결정(동등성 모드). `map_file_path` 로 파일을 준다.
+없으면 sidewalk → simple BP 와 같은 결정(동등성 모드).
+
+전달 경로는 토픽이다: map_provider 가 `MapNode.zone` 으로 발행 → path_planner 가 경로 노드에 복사 →
+`PlannedPath.path_data.nodes[].zone` 을 이 노드가 읽는다(`map_interfaces` 의 `zone` 필드, SCV_MapManager
+`feature/mapnode-zone_park` 이후). 챔버의 `sequential_global_planner` 도 같은 필드를 채운다. 모르는 값은 경고 후 sidewalk.
+`map_file_path`(graph.json 직접 읽기)는 하위 호환용 — 경로 노드에 zone 이 없을 때만 참조한다.
 
 ## 빌드·시험
 
@@ -38,6 +43,16 @@ graph.json Node 에 `"Zone": "sidewalk"|"road"|"crosswalk"|"shared_road"|"gps_de
 colcon build --packages-up-to scv_bt_planner --cmake-args -DBTCPP_EXAMPLES=OFF -DBTCPP_BUILD_TOOLS=OFF
 colcon test --packages-select scv_bt_planner && colcon test-result --verbose
 ```
+
+gtest 는 ROS 없이 돈다: `test_path_manager`(합류 규칙 동등성) · `test_blocked_wait_monitor` · `test_zone_and_profiles` ·
+`test_hazard_waypoints` · `test_behavior_tree`(실제 `scv_behavior.xml` 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로
+확인, 마지막 케이스가 틱 비용 `[BENCH] tick avg … us, heap allocs/tick …` 를 찍는다 — 2026-10-17 x86 Release 기준 약 2 µs·0 회).
+`bt_nodes.cpp` 는 `scv_bt_planner_bt` 라이브러리로 분리돼 노드와 이 시험이 같은 코드를 링크한다.
+
+### 틱 비용
+- 노드 안의 파생값(`zone()`·`turnDegAtTarget()`)은 목표 노드별 틱 캐시에서 읽고, XML 리터럴 포트는 첫 틱에 한 번만 파싱한다
+  (`readPortOnce`). 틱마다 바뀌는 값은 포트가 아니라 `Context` 로 넘길 것.
+- 노드 로그 `[TICK] n ticks / s: avg, max, >period` (`tick_stats_sec`, 기본 60 s, 0 = 끔). 한 틱이 주기(1/`tick_hz`)를 넘기면 즉시 경고.
 
 ## 미이식 / 보류
 

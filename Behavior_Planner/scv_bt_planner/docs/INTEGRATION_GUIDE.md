@@ -51,7 +51,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 - SelectBehavior(Fallback): NeedsReverse → IsTurn 좌/우 → ZoneIs crosswalk/shared_road/gps_denied/road → 기본 Drive(sidewalk).
 - 그림: `docs/pres/graph/bt_tree_part1_top.png`(상위), `bt_tree_part2_select.png`(행동 선택) — 노드별 근거·전이 조건 포함. Graphviz 소스 `.dot` 동봉.
 - 행동 프로필: `config/behavior_profiles.yaml` = `node_profiles`(node_type → 현행 behavior_modifiers 와 **동일 값**) × `overlays`(구역·회전). MPPIParams = smppi baseline × node_profile × overlay. `Drive(sidewalk)` 는 overlay 없음 = simple 과 같은 결정.
-- 구역(Zone): graph.json 의 `Node.Zone`(`sidewalk|road|crosswalk|shared_road|gps_denied`). 없으면 sidewalk. **scv_system 은 그래프를 map_provider 토픽으로 받으므로 파일 조회가 비어 전 노드 sidewalk** — 구역 행동을 쓰려면 번들의 graph.json 경로를 `map_file_path` 로 넘기는 연결이 필요(미구현 항목 1).
+- 구역(Zone): graph.json 의 `Node.Zone`(`sidewalk|road|crosswalk|shared_road|gps_denied`). 없으면 sidewalk. 전달은 토픽으로: map_provider 가 `MapNode.zone` 에 실어 발행 → path_planner 가 경로 노드에 그대로 복사 → BT 는 `PlannedPath.path_data.nodes[].zone` 을 읽는다. **SCV_MapManager 의 `map_interfaces`(MapNode `zone` 필드, 브랜치 `feature/mapnode-zone_park`) 와 함께 빌드해야 한다.** 번들 graph.json 에 Zone 이 없으면 빈 값으로 와서 종전과 같은 동등성 모드. 모르는 값은 경고 후 sidewalk. `map_file_path`(파일 직접 읽기)는 하위 호환용으로 남겨 두었고, 경로 노드에 zone 이 없을 때만 참조한다.
 
 ## 5. 확장 방법
 
@@ -64,7 +64,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 | 회전 판정 | `turn.min_deg`(35) `turn.window_m`(6) |
 | 트리 편집 | Groot2 로 XML 편집 가능(노드 모델은 `registerScvNodes` 의 포트 정의) |
 
-변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 33건) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
+변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 5 바이너리 43건 — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
 
 ## 6. 검증 도구
 
@@ -75,10 +75,11 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 | `test/tools/scvsys_modes.sh <install/setup.bash> [domain]` | scv_system 3모드 기동 가용성 점검 |
 | `test/tools/replay_compare.py`, `run_replay_compare.sh` | bag 재생 simple vs BT 결정 비교 |
 | `test/tools/chamber/` | Gazebo 챔버 A/B 하니스(V100 Pod 스크립트 포함) |
+| 노드 로그 `[TICK]` | 틱 비용 통계(평균·최대·주기 초과 횟수), `tick_stats_sec`(기본 60 s, 0 = 끔). 한 틱이 주기(50 ms)를 넘기면 즉시 경고 |
 
 ## 7. 알려진 제약·미구현
 
-1. Zone 조회가 파일 기반 — map_provider 토픽 연동 미구현(4절).
+1. Zone 은 map_provider → path_planner → PlannedPath 로 전달된다(4절). 번들에 Zone 을 넣는 도구는 SCV_MapManager `ros2 run map_generator graph_zones --bundle ~/scv_maps/<map_id> [--set ID=zone …] --write`(dry-run 기본; 음영 게이트→gps_denied, semantic crosswalk 폴리곤→crosswalk 자동, 나머지 수동). **차량 운용 번들에는 아직 적용 전** — 횡단보도·도로 구간 노드 ID 를 정해 적용해야 구역 행동이 켜진다. 차량 워크스페이스는 SCV_MapManager 의 `zone` 필드 포함 버전으로 `map_interfaces` 를 다시 빌드해야 한다(의존 패키지 전체 재빌드). 챔버(V100 Pod)에서는 10/19 경로 전달·구역 행동(crosswalk pause, shared_road 감속)을 확인했다.
 2. 인지 입력 미사용: 장애물·구덩이는 코스트맵을 통해 SMPPI 가 피하고, BT 는 막힘 에스컬레이션만 담당. 위험 코스 통과 여부는 perception 품질에 좌우됨(10/08 Pod: 차량 perception 으로는 simple·bt 모두 S1 구덩이 실패).
 3. 미이식: probe far_wall 분류, node_type 12/13 재계획, 후방 목표 자동 후진(`reverse.allow_behind_goal` 기본 false), traffic_light 정지.
 4. `AvoidHazardWaypoints` 는 기본 비활성(`hazard.enable=false`) — 챔버에서 hold 교착이 있어 켜지 말 것.

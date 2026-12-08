@@ -6,14 +6,15 @@
   - map->odom TF (항등)
   - /odometry/global        차량 위치
   - /planned_path_detailed  4노드 경로 (N0001 -> N0002(road) -> N0003(crosswalk, type3) -> N0004(gps_denied), 90도 좌회전 포함)
+                            구역은 MapNode.zone 에 실어 보낸다 — map_provider → path_planner 경로와 같은 입력 형식.
   - /goal_status            현재 목표까지 거리 (회전 창·pause 트리거용)
 
 기대:
   1) /bt/multiple_waypoints 가 발행되고 current_goal.header.frame_id == 'N0001'
-  2) /bt/mppi_params 가 발행되고 current_behavior_type == 1 (Zone 없음 → 동등성 경로)
+  2) /bt/mppi_update_params 가 발행되고 current_behavior_type == 1 (N0001 은 zone 없음 → 동등성 경로)
   3) 목표를 N0002 로 넘기면(goal_status reached) road 오버레이(코드 21, max_v 1.25×)로 바뀐다
   4) N0003 접근(goal_distance 0.5) 시 좌회전 창 → turn_left(코드 25) 또는 crosswalk pause 발행
-사용: ros2 run scv_bt_planner bt_planner_node --ros-args -p mode:=shadow -p map_file_path:=<graph_zones.json> &
+사용: ros2 run scv_bt_planner bt_planner_node --ros-args -p mode:=shadow &     # map_file_path 불필요 (zone 은 경로에 실림)
       python3 shadow_smoke.py
 """
 import math
@@ -46,7 +47,7 @@ class Smoke(Node):
         self.tf = StaticTransformBroadcaster(self)
         self.wps, self.params, self.behav, self.pauses = [], [], [], []
         self.create_subscription(MultipleWaypoints, '/bt/multiple_waypoints', lambda m: self.wps.append(m), 10)
-        self.create_subscription(MPPIParams, '/bt/mppi_params', lambda m: self.params.append(m), 10)
+        self.create_subscription(MPPIParams, '/bt/mppi_update_params', lambda m: self.params.append(m), 10)
         self.create_subscription(String, '/bt/behavior', lambda m: self.behav.append(m.data), 10)
         self.create_subscription(PauseCommand, '/bt/pause_command', lambda m: self.pauses.append(m), 10)
         self.pose = (0.0, 0.0)
@@ -78,11 +79,11 @@ class Smoke(Node):
         p = PlannedPath(); p.header.stamp = self.get_clock().now().to_msg()
         p.path_id = 'smoke'; p.start_node_id = ''; p.goal_node_id = 'N0004'
         g = GraphLayer()
-        coords = [('N0001', 0.0, 0.0, 1, 0.0), ('N0002', 5.0, 0.0, 1, 0.0),
-                  ('N0003', 10.0, 0.0, 3, 0.0), ('N0004', 10.0, 5.0, 1, 90.0)]
-        for nid, x, y, t, h in coords:
+        coords = [('N0001', 0.0, 0.0, 1, 0.0, ''), ('N0002', 5.0, 0.0, 1, 0.0, 'road'),
+                  ('N0003', 10.0, 0.0, 3, 0.0, 'crosswalk'), ('N0004', 10.0, 5.0, 1, 90.0, 'gps_denied')]
+        for nid, x, y, t, h, z in coords:
             n = MapNode(); n.id = nid; n.node_type = t; n.easting = OE + x; n.northing = ON + y
-            n.heading_deg = h; n.source = 'slam'; g.nodes.append(n)
+            n.heading_deg = h; n.source = 'slam'; n.zone = z; g.nodes.append(n)
         for i in range(3):
             l = MapLink(); l.id = f'L{i}'; l.from_node_id = coords[i][0]; l.to_node_id = coords[i + 1][0]
             l.length = 5.0; l.bidirectional = True; g.links.append(l)
