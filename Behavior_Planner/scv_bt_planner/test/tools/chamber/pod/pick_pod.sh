@@ -7,7 +7,7 @@
 #   1) 홈에 vehicle_ws 가 이미 있는 것(재구축 결과를 잃지 않기 위해)  2) 이름순(a 먼저)
 # 아무것도 없으면 stderr 로 이유를 쓰고 1 로 끝난다.
 set -u
-NS=${NS:-ppub-claude}; KUBECTL=${KUBECTL:-$HOME/bin/kubectl}
+NS=${NS:-ppub-gazebo-sim}; KUBECTL=${KUBECTL:-$HOME/bin/kubectl}
 cands=$($KUBECTL -n "$NS" get pods -o json 2>/dev/null | python3 -c '
 import json,sys
 d=json.load(sys.stdin)

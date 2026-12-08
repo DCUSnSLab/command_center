@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <map>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -23,6 +24,10 @@ void Context::resetTick()
   pause_requests.clear();
   localization_hint.reset();
   hazard_log.clear();
+  crosswalk_hold = false;
+  speed_cap.reset();
+  crosswalk_assist.clear();
+  crosswalk_log.clear();
   cache_target_ = nullptr;
 }
 
@@ -102,7 +107,8 @@ double Context::computeTurnDeg() const
 bool Context::shouldBeMoving() const
 {
   // simple_behavior_planner._tick_blocked_monitor 와 동일 조건
-  return path.isFollowing() && !emergency_stop && now >= pause_until && !safety_pause_due &&
+  // crosswalk_hold: 횡단보도 정지선 앞 의도된 정지 — 차단이 아니다(WAIT/CREEP/ASSIST 금지, 계약 4절)
+  return path.isFollowing() && !emergency_stop && now >= pause_until && !safety_pause_due && !crosswalk_hold &&
          baseListening() && (!goal_distance || *goal_distance > near_goal_hold_off);
 }
 
@@ -186,6 +192,63 @@ BT::NodeStatus PauseBeforeEntry::tick()
   ctx_.pause_sent_for.insert(t->id);
   ctx_.pause_until = ctx_.now + *sec_ + 1.0;
   return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus CrosswalkStop::tick()
+{
+  CrosswalkMonitor& m = ctx_.crosswalk;
+  if (!m.active()) {
+    if (m.state() != CrosswalkMonitor::State::NONE) {
+      m.update(ctx_.now, ctx_.crosswalk_in);   // NONE 으로 내리고 사유 기록
+      ctx_.crosswalk_log = m.output().log;
+    }
+    return BT::NodeStatus::FAILURE;
+  }
+  // 경로 polyline(map): 직전 노드(있으면) → 현재 목표 → 이후. 노드 좌표는 절대 UTM 이라 datum 을 뺀다.
+  auto& line = ctx_.crosswalk_in.path;
+  line.clear();
+  if (ctx_.map_origin_utm && ctx_.path.hasPath()) {
+    const auto& nodes = ctx_.path.nodes();
+    const int cur = ctx_.path.currentIndex();
+    const double oe = ctx_.map_origin_utm->first, on = ctx_.map_origin_utm->second;
+    const double horizon = m.params().lookahead_m + 30.0;   // 차량 투영 여유 포함
+    double acc = 0.0;
+    for (int i = std::max(cur - 1, 0); i < static_cast<int>(nodes.size()); ++i) {
+      const xw::Pt p{nodes[i].x - oe, nodes[i].y - on};
+      if (!line.empty()) acc += std::hypot(p.x - line.back().x, p.y - line.back().y);
+      line.push_back(p);
+      if (acc > horizon) break;
+    }
+    // 직전 노드가 없고(경로 시작) 차량이 첫 노드보다 뒤에 있으면 차량 위치에서 시작한다 — 투영이 s=0 에 잘려
+    // 정지선까지 거리를 짧게 잡지 않도록. (차량이 이미 첫 노드를 지났으면 붙이지 않는다: 경로가 되돌아가게 된다)
+    if (cur == 0 && ctx_.crosswalk_in.pose && line.size() >= 2) {
+      const xw::Pt& v = *ctx_.crosswalk_in.pose;
+      const double dot = (v.x - line[0].x) * (line[1].x - line[0].x) + (v.y - line[0].y) * (line[1].y - line[0].y);
+      if (dot < 0.0) line.insert(line.begin(), v);
+    }
+  }
+  const auto& o = m.update(ctx_.now, ctx_.crosswalk_in);
+  ctx_.crosswalk_log = o.log;
+  if (o.speed_cap) ctx_.speed_cap = o.speed_cap;
+  if (o.assist) ctx_.crosswalk_assist = o.assist_msg;
+  if (o.hold) {
+    ctx_.crosswalk_hold = true;
+    if (ctx_.now - last_pause_t_ >= ctx_.crosswalk_pause_refresh - 1e-9 || !o.log.empty()) {
+      ctx_.pause_requests.push_back({ctx_.crosswalk_pause_sec, "crosswalk:" + o.poly_id,
+                                     o.yield ? "crosswalk yield to vehicle (CROSSING)" : "crosswalk hold (STOPPED)",
+                                     true});
+      last_pause_t_ = ctx_.now;
+      ctx_.pause_until = std::max(ctx_.pause_until, ctx_.now + ctx_.crosswalk_pause_sec);
+    }
+  }
+  return BT::NodeStatus::SUCCESS;
+}
+
+BT::NodeStatus CrosswalkActive::tick()
+{
+  return (ctx_.crosswalk.active() && ctx_.crosswalk.state() != CrosswalkMonitor::State::NONE)
+           ? BT::NodeStatus::SUCCESS
+           : BT::NodeStatus::FAILURE;
 }
 
 BT::NodeStatus Drive::tick()
@@ -324,6 +387,8 @@ void registerScvNodes(BT::BehaviorTreeFactory& factory, Context& ctx)
   factory.registerNodeType<SafetyPause>("SafetyPause", std::ref(ctx));
   factory.registerNodeType<PauseBeforeEntry>("PauseBeforeEntry", std::ref(ctx));
   factory.registerNodeType<Drive>("Drive", std::ref(ctx));
+  factory.registerNodeType<CrosswalkStop>("CrosswalkStop", std::ref(ctx));
+  factory.registerNodeType<CrosswalkActive>("CrosswalkActive", std::ref(ctx));
   factory.registerNodeType<RefreshWaypoints>("RefreshWaypoints", std::ref(ctx));
   factory.registerNodeType<AvoidHazardWaypoints>("AvoidHazardWaypoints", std::ref(ctx));
   factory.registerNodeType<BlockedEscalation>("BlockedEscalation", std::ref(ctx));

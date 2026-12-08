@@ -47,11 +47,39 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 ## 4. 결정 구조 (수정할 때 알아야 할 것)
 
 - 트리: `behavior_trees/scv_behavior.xml`. **모든 노드가 즉시 SUCCESS/FAILURE** 를 돌려주는 결정 트리이고 20 Hz 마다 루트부터 다시 평가합니다. RUNNING 을 쓰지 않으므로 상태(에스컬레이션 타이머·pause 발동·발행 이력)는 `Context`(`bt_nodes.hpp`)에 둡니다.
-- 순서: SafetyGuards(비상정지→Stop) → MissionReady → SafetyPause → AvoidHazardWaypoints(기본 비활성) → ZoneEntryRules(횡단보도 진입 pause, ForceSuccess) → BlockedEscalation[SelectBehavior] → RefreshWaypoints.
-- SelectBehavior(Fallback): NeedsReverse → IsTurn 좌/우 → ZoneIs crosswalk/shared_road/gps_denied/road → 기본 Drive(sidewalk).
+- 순서: SafetyGuards(비상정지→Stop) → MissionReady → SafetyPause → AvoidHazardWaypoints(기본 비활성) → CrosswalkRules(ForceSuccess[Fallback: CrosswalkStop → ZoneEntryRules(zone 횡단보도 진입 pause)]) → BlockedEscalation[SelectBehavior] → RefreshWaypoints.
+- SelectBehavior(Fallback): NeedsReverse → IsTurn 좌/우 → CrosswalkActive → ZoneIs crosswalk/shared_road/gps_denied/road → 기본 Drive(sidewalk).
+- 횡단보도(4-1절): semantic crosswalk 폴리곤이 있으면 `CrosswalkStop` 이 맡고(SUCCESS), 없으면 FAILURE 로 기존 zone pause 경로.
 - 그림: `docs/pres/graph/bt_tree_part1_top.png`(상위), `bt_tree_part2_select.png`(행동 선택) — 노드별 근거·전이 조건 포함. Graphviz 소스 `.dot` 동봉.
 - 행동 프로필: `config/behavior_profiles.yaml` = `node_profiles`(node_type → 현행 behavior_modifiers 와 **동일 값**) × `overlays`(구역·회전). MPPIParams = smppi baseline × node_profile × overlay. `Drive(sidewalk)` 는 overlay 없음 = simple 과 같은 결정.
 - 구역(Zone): graph.json 의 `Node.Zone`(`sidewalk|road|crosswalk|shared_road|gps_denied`). 없으면 sidewalk. 전달은 토픽으로: map_provider 가 `MapNode.zone` 에 실어 발행 → path_planner 가 경로 노드에 그대로 복사 → BT 는 `PlannedPath.path_data.nodes[].zone` 을 읽는다. **SCV_MapManager 의 `map_interfaces`(MapNode `zone` 필드, 브랜치 `feature/mapnode-zone_park`) 와 함께 빌드해야 한다.** 번들 graph.json 에 Zone 이 없으면 빈 값으로 와서 종전과 같은 동등성 모드. 모르는 값은 경고 후 sidewalk. `map_file_path`(파일 직접 읽기)는 하위 호환용으로 남겨 두었고, 경로 노드에 zone 이 없을 때만 참조한다.
+
+### 4-1. 횡단보도 (2026-11-27)
+
+| 항목 | 내용 |
+|---|---|
+| 켜지는 조건 | `crosswalk.enable`(기본 true) AND `/map_provider_node/semantic` 에 `class_name=="crosswalk"` 폴리곤이 있음. 아니면 무동작 → zone pause(동등성) |
+| 상태기 | NONE →(정지선 ≤ 6 m) APPROACH(≤0.5 m/s) →(≤0.3 m·지나침) STOPPED(정지) →(물리 정지 |v|<0.05 후 ≥2 s, 비어 있음 1.5 s 연속; 속도 미상이면 명령 시점부터) CROSSING(≤0.5 m/s) →(폴리곤 밖 1 m) NONE. 30 s 넘게 막히면 정지 유지 + assist(15 s 반복), CREEP 없음 |
+| 정지 방법 | `/pause_command` 0.6 s 를 0.2 s 마다 재발행(smppi pause 연장). `/emergency_stop` 은 쓰지 않음. 정지 중 정체 에스컬레이션 정지(`crosswalk_hold`) |
+| 점유 | `crosswalk.occupancy_source`: `pointcloud`(기본 원시 `/velodyne_points` + 국소 지면 위 0.3~2.2 m 높이 필터) / `costmap`(`/costmap`, 셀 ≥ 100) / `none`. 폴리곤+0.5 m 안 ≥ 3. 오래된(>1 s) 입력, costmap 커버리지 < `occupancy_min_coverage`(0.9), 점군 최원점 > `cloud_max_range_m`(20) = 미상 → 비어 있지 않음(사유 JSON `occ_unknown`·assist 문구) |
+| 검출 | `/pcdet/detections` TEXT `"<Class> <id>"`, Pedestrian·Cyclist, 폴리곤+2 m 안, 0.5 s 이내. `crosswalk.use_detections` |
+| 비전(주 판정) | `scripts/xw_vision_fusion.py`: `/yolo/detections`(YOLO 사람 박스) + 박스 안 `/velodyne_points` 투영 거리 → `/xw/vision/detections`(같은 TEXT 형식). 신선(0.5 s)하면 camera_link 기준 80°·0.5~15 m 부채꼴 안 라이다 점유 제외, 밖·끊김은 라이다 백업. `crosswalk.vision.*` |
+| 상태 토픽 | `/bt/crosswalk_state` JSON `{"state","poly_id","dist_to_stop","occ_points","occ_unknown","vision","peds","stopped_s","still_s"}` (모드 무관) |
+| 로그 | `[XW] APPROACH -> STOPPED poly=xw_1: dist_to_stop=0.30 m <= tol 0.30 (occ=20 peds=[Pedestrian 7])` |
+| 코드 | 상태기·기하 `crosswalk_monitor.{hpp,cpp}`(ROS 무의존, `test_crosswalk_monitor`), 노드 `CrosswalkStop`·`CrosswalkActive`(`bt_nodes.cpp`), ROS 입출력 `bt_planner_node.cpp`(`fillCrosswalkInput`·`countGrid`·`countCloud`·`onDetections`) |
+
+점유 소스를 원시 점군 + 높이 필터로 고른 이유(11-27 V100 시뮬): 처음 기본이던 `/costmap` 은 횡단보도 옆 연석(0.17 m 단차)을
+~420 셀 장애물로 세고, 단차 없는 평지에서도 1~18 셀이 깜빡여 보행자가 없어도 영영 출발하지 못했다(X0 FAIL, assist 23 회).
+`/costmap` 은 smppi 가 피해야 할 모든 것(연석 포함)을 담는 게 맞으니 '사람이 있나' 판정과 목적이 다르다. 원시 `/velodyne_points` 에
+국소 지면(0.5 m 칸 주변 3x3 최저점) 위 0.3~2.2 m 만 세면 연석·지면은 빠지고 보행자는 남는다(X0 PASS). 경사는 칸 단위로 흡수된다.
+`/velodyne_points_curb`(연석 검출기 출력)는 가상 벽 점이 섞이므로 쓰지 않는다. 한계: 폴리곤+0.5 m 안의 고정 기둥·화분 같은
+0.3 m 이상 구조물은 계속 점유로 잡힌다 — 그런 자리는 지도 폴리곤을 그만큼 비켜 그리거나 `occupancy_margin_m` 를 줄인다.
+
+비전을 주 판정으로 둔 이유(11-28): 연석이 `/costmap` 점유로 잡히는 것은 시뮬 전용이 아니다 — `curb_detection_node` 가 연석 너머 차도에
+가상 벽을 세우는 것이 설계이고 실차 `field_drive.launch.py` 도 같은 체인이다. 실제 횡단보도는 차도 면이라 내부 전체가 벽이 될 수 있다.
+높이 필터 점유도 고정 구조물·경사·차체 피치에 흔들리므로, '사람인가'는 카메라가 판단하고 거리만 라이다로 잰다. 카메라 시야(D455 ~90°)
+밖과 카메라 끊김은 라이다 점유가 메운다. 한계: YOLO 미검출(가림·역광·야간)은 시야 안에서 백업되지 않는다 —
+보수적으로 가려면 `vision.suppress_lidar_in_fov:=false`. 융합 노드는 `perception_interface` 를 실행 시 import 한다(빌드 의존 아님).
 
 ## 5. 확장 방법
 
@@ -64,7 +92,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 | 회전 판정 | `turn.min_deg`(35) `turn.window_m`(6) |
 | 트리 편집 | Groot2 로 XML 편집 가능(노드 모델은 `registerScvNodes` 의 포트 정의) |
 
-변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 5 바이너리 43건 — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
+변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 6 바이너리 77건 — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
 
 ## 6. 검증 도구
 
@@ -87,6 +115,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 
 ## 8. 함정 (실제로 겪은 것)
 
+- 횡단보도 상태기는 `path_id` 가 바뀔 때만 리셋한다(같은 id 재발행은 유지) — 정지 중 리셋되면 정지·wait_timeout 타이머가 처음부터 돈다.
 - BT XML 에 새 노드를 넣고 C++ 등록 없이 올리면 `Node not recognized` 로 노드가 죽는다 — XML 과 C++ 는 함께 빌드·배포.
 - 차량 git 전역 신원이 backgroundmin 이라 차량에서 커밋하면 그 이름이 찍힌다 — `git -c user.name=…` 로 명시.
 - `ros2 run` 래퍼를 kill 하면 자식 `bt_planner_node` 가 살아남는다 — `pkill -x bt_planner_node`.

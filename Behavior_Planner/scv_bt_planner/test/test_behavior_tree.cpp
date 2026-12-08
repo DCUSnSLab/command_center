@@ -383,6 +383,180 @@ TEST(Tree, BlockedHeldWhileNotListening)
   EXPECT_EQ(g.ctx.blocked.state(), "NORMAL");
 }
 
+// ---- 횡단보도 폴리곤(semantic) — CrosswalkStop / CrosswalkActive ---------------------------------------------
+namespace {
+// 경로 S0..S6 (동쪽 5 m 간격), 횡단보도 x∈[12,16] × y∈[-3.5,3.5] → 정지선 x=11. datum 0,0 (map = UTM).
+void withCrosswalk(Fixture& f, double x)
+{
+  f.ctx.map_origin_utm = std::make_pair(0.0, 0.0);
+  // 트리 연동(정지 유지·속도 상한·행동 덮어쓰기) 시험은 종전 출발 규칙으로 둔다 — 12-08 차량 감시 규칙은 test_crosswalk_monitor 의 XwCar.
+  auto cp = f.ctx.crosswalk.params();
+  cp.wait_pedestrians = true;
+  cp.watch_vehicles = false;
+  f.ctx.crosswalk.setParams(cp);
+  f.ctx.crosswalk.setPolygons({{"xw1", {{12, -3.5}, {16, -3.5}, {16, 3.5}, {12, 3.5}}}});
+  f.ctx.crosswalk_in.pose = xw::Pt{x, 0.0};
+  f.ctx.crosswalk_in.occ_points = 0;
+  f.ctx.pose = Pose2D{x, 0.0, 0.0};
+}
+}  // namespace
+
+TEST(Tree, CrosswalkNoPolygonKeepsZonePause)
+{
+  // 폴리곤이 없으면 CrosswalkStop 은 FAILURE → 기존 zone 기반 PauseBeforeEntry 그대로(동등성)
+  const std::vector<PathNode> zoned{node("N0001", 0, 0), node("N0002", 5, 0), node("N0003", 10, 0, 3),
+                                    node("N0004", 10, 5, 1, 90.0)};
+  Fixture f;
+  ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
+  f.mission(zoned, 2, 0.5);
+  f.ctx.map_origin_utm = std::make_pair(0.0, 0.0);
+  f.tick(101.0);
+  ASSERT_EQ(f.ctx.pause_requests.size(), 1u);
+  EXPECT_EQ(f.ctx.pause_requests[0].node_id, "N0003");
+  EXPECT_FALSE(f.ctx.crosswalk_hold);
+  EXPECT_FALSE(f.ctx.speed_cap.has_value());
+  // enable=false 면 폴리곤이 있어도 zone 경로
+  Fixture g;
+  ASSERT_TRUE(g.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
+  g.mission(zoned, 2, 0.5);
+  CrosswalkMonitor::Params p; p.enable = false;
+  g.ctx.crosswalk.setParams(p);
+  withCrosswalk(g, 10.9);
+  g.tick(101.0);
+  ASSERT_EQ(g.ctx.pause_requests.size(), 1u);
+  EXPECT_EQ(g.ctx.pause_requests[0].node_id, "N0003");
+  EXPECT_FALSE(g.ctx.crosswalk_hold);
+}
+
+TEST(Tree, CrosswalkPolygonReplacesZonePauseAndHolds)
+{
+  Fixture f;
+  ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
+  // 경로 노드 N0003 은 zone crosswalk — 폴리곤이 있으면 zone pause 대신 폴리곤 상태기가 맡는다
+  f.mission({node("N0001", 0, 0), node("N0002", 5, 0), node("N0003", 10, 0, 3), node("S3", 15, 0), node("S4", 20, 0)},
+            2, 0.5);
+  withCrosswalk(f, 7.0);
+  f.tick(100.0);
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::APPROACH);
+  EXPECT_TRUE(f.ctx.pause_requests.empty()) << "zone PauseBeforeEntry 는 발동하지 않는다";
+  ASSERT_TRUE(f.ctx.speed_cap.has_value());
+  EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
+  EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
+  EXPECT_EQ(f.ctx.overlay, "crosswalk");
+  ASSERT_EQ(f.ctx.crosswalk_log.size(), 1u);
+  // 정지선 도달 → STOPPED: pause_command(quiet) + hold
+  f.ctx.crosswalk_in.pose = xw::Pt{10.8, 0.0};
+  f.tick(101.0);
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::STOPPED);
+  EXPECT_TRUE(f.ctx.crosswalk_hold);
+  ASSERT_EQ(f.ctx.pause_requests.size(), 1u);
+  EXPECT_EQ(f.ctx.pause_requests[0].node_id, "crosswalk:xw1");
+  EXPECT_DOUBLE_EQ(f.ctx.pause_requests[0].duration, 0.6);
+  EXPECT_TRUE(f.ctx.pause_requests[0].quiet);
+  EXPECT_FALSE(f.ctx.shouldBeMoving());
+  EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5) << "정지 중에도 출발 속도 상한 유지(파라미터 출렁임 방지)";
+  // 재발행은 pause_refresh(0.2 s) 주기
+  f.tick(101.1);
+  EXPECT_TRUE(f.ctx.pause_requests.empty());
+  f.tick(101.2);
+  EXPECT_EQ(f.ctx.pause_requests.size(), 1u);
+}
+
+TEST(Tree, CrosswalkStoppedSuppressesBlockedEscalation)
+{
+  // 보행자가 계속 있어 60 s 정지 — BLOCKED_WAIT/CREEP 없이 정지 유지, assist 는 횡단보도 경로로만(30 s, 45 s ...)
+  Fixture f;
+  f.mission(straight(7), 2, 3.0);
+  withCrosswalk(f, 10.9);
+  f.ctx.crosswalk_in.occ_points = 25;
+  int assists = 0;
+  double last_pause = -1.0;
+  bool pause_gap = false;
+  for (double t = 0.0; t < 60.0; t += 0.05) {
+    f.tick(t);
+    EXPECT_TRUE(f.ctx.crosswalk_hold);
+    for (const auto& a : f.ctx.blocked_actions) {
+      EXPECT_NE(a, "creep_on");
+      EXPECT_NE(a, "announce:BLOCKED_WAIT");
+    }
+    if (!f.ctx.crosswalk_assist.empty()) ++assists;
+    if (!f.ctx.pause_requests.empty()) {
+      if (last_pause >= 0.0 && t - last_pause > 0.6 - 1e-6) pause_gap = true;
+      last_pause = t;
+    }
+  }
+  EXPECT_EQ(f.ctx.blocked.state(), "NORMAL");
+  EXPECT_EQ(assists, 2) << "wait_timeout 30 s 에 1회 + assist_repeat 15 s (45 s)";
+  EXPECT_FALSE(pause_gap) << "pause_command 재발행 간격 < pause_sec — 정지가 끊기지 않는다";
+  // 비면 통과: clear_hold 1.5 s 뒤 CROSSING, 정지 해제
+  f.ctx.crosswalk_in.occ_points = 0;
+  double t = 60.0;
+  for (; t < 61.45; t += 0.05) { f.tick(t); EXPECT_TRUE(f.ctx.crosswalk_hold); }
+  f.tick(61.6);
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::CROSSING);
+  EXPECT_FALSE(f.ctx.crosswalk_hold);
+  EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
+  EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
+}
+
+TEST(Tree, CrosswalkTurnBeatsOverlayButCapStays)
+{
+  // 경로가 폴리곤을 지나지 않으면 무동작
+  {
+    Fixture f;
+    f.mission({node("B0", 0, 0), node("B1", 10, 0), node("B2", 10, -10), node("B3", 10, -20)}, 1, 3.0);
+    withCrosswalk(f, 6.0);
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::NONE);
+    EXPECT_EQ(f.ctx.behavior_name, "turn_right");
+    EXPECT_FALSE(f.ctx.speed_cap.has_value());
+  }
+  // 횡단보도 안(x=14)에서 우회전하는 경로: 행동 선택은 turn_right 가 이기지만 접근 속도 상한은 유지
+  {
+    Fixture f;
+    f.mission({node("B0", 0, 0), node("B1", 14, 0), node("B2", 14, -10), node("B3", 14, -20)}, 1, 3.0);
+    withCrosswalk(f, 9.0);
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::APPROACH);
+    EXPECT_EQ(f.ctx.behavior_name, "turn_right");
+    ASSERT_TRUE(f.ctx.speed_cap.has_value());
+    EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
+  }
+  // datum 미수신이면 경로 polyline 을 못 만든다 — 새로 트리거하지 않는다
+  {
+    Fixture f;
+    f.mission(straight(7), 2, 3.0);
+    withCrosswalk(f, 10.9);
+    f.ctx.map_origin_utm.reset();
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::NONE);
+    EXPECT_FALSE(f.ctx.crosswalk_hold);
+  }
+}
+
+TEST(Tree, CrosswalkPolylineAtPathStart)
+{
+  // 목표가 첫 노드(S0)인 채 차량이 이미 지나쳐 있어도(목표 미갱신) 경로가 되돌아가지 않는다 — 정지선은 x=11 그대로
+  {
+    Fixture f;
+    f.mission(straight(7), 0, 3.0);
+    withCrosswalk(f, 8.0);
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::APPROACH);
+    ASSERT_TRUE(f.ctx.crosswalk.output().dist_to_stop.has_value());
+    EXPECT_NEAR(*f.ctx.crosswalk.output().dist_to_stop, 3.0, 1e-9);
+  }
+  // 차량이 첫 노드보다 뒤(x=-3)면 차량 위치에서 시작 — 거리를 s=0 에 잘라 짧게 잡지 않는다
+  {
+    Fixture f;
+    f.mission({node("S0", 6, 0), node("S1", 11, 0), node("S2", 16, 0), node("S3", 21, 0)}, 0, 3.0);
+    withCrosswalk(f, -3.0);
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::NONE) << "정지선까지 14 m (> slow_dist 6)";
+    EXPECT_NEAR(*f.ctx.crosswalk.output().dist_to_stop, 14.0, 1e-9);
+  }
+}
+
 // 틱 비용 벤치마크: 1,000 s 분량(20 Hz × 20,000틱)의 보도 직진 + 회전 혼합. 결과는 ctest 속성과 stdout 으로.
 TEST(Tree, TickCostBenchmark)
 {

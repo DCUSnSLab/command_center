@@ -7,7 +7,7 @@
 # 소스 기준(기본값): command_center = 이 스크립트가 든 저장소, SCV_MapManager = ~/scv_sim/mapmgr_wt(MapNode.zone 포함 브랜치),
 # 나머지 패키지(BehaviorTree.CPP·hunter_msgs·pcd_ground_filter·robot_localization) = ~/SCV/vehicle_ws/src.
 set -u
-NS=${NS:-ppub-claude}
+NS=${NS:-ppub-gazebo-sim}
 KUBECTL=${KUBECTL:-$HOME/bin/kubectl}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 POD=$(bash "$HERE/pick_pod.sh") || exit 1        # V100 1개 체제: Running+GPU 인 sim-dev Pod 를 자동 선택(POD= 로 지정 가능)

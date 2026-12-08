@@ -1,8 +1,8 @@
 # BT 플래너 챔버 A/B — V100 Pod 실험 환경 (2026-09-29 구축)
 
-Pod: `ppub-claude/sim-dev-a-0` 또는 `sim-dev-b-0` (d1-k8s, Tesla V100 32GB, CPU 12 / RAM 24Gi 한도, 홈 = Longhorn PVC 50Gi).
+Pod: `ppub-gazebo-sim/sim-dev-a-0`(ns 는 2026-10-19 `ppub-claude` 에서 개명) 또는 `sim-dev-b-0` (d1-k8s, Tesla V100 32GB, CPU 12 / RAM 24Gi 한도, 홈 = Longhorn PVC 50Gi).
 **10/19 부터 V100 2개 중 1개만 쓸 수 있다** — 어느 Pod 가 남는지 고정하지 않고 `pick_pod.sh`(Running + GPU 한도 있는 sim-dev Pod,
-vehicle_ws 가 있는 쪽 우선) 로 고른다. ppub 쪽 명령은 `P=$(bash pick_pod.sh); ~/bin/kubectl -n ppub-claude exec $P -- …` 꼴로 쓴다.
+vehicle_ws 가 있는 쪽 우선) 로 고른다. ppub 쪽 명령은 `P=$(bash pick_pod.sh); ~/bin/kubectl -n ppub-gazebo-sim exec $P -- …` 꼴로 쓴다.
 이미지: `harbor.cu.ac.kr/k8s_ros2/gazebo-desktop:stack2-20260901` (Ubuntu 22.04 · ROS 2 Humble · Gazebo 11.10 · selkies 데스크톱)
 
 ## 구성

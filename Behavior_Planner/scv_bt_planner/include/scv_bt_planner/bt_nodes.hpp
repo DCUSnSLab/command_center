@@ -14,6 +14,7 @@
 #include <behaviortree_cpp/bt_factory.h>
 
 #include "scv_bt_planner/blocked_wait_monitor.hpp"
+#include "scv_bt_planner/crosswalk_monitor.hpp"
 #include "scv_bt_planner/hazard_waypoints.hpp"
 #include "scv_bt_planner/path_manager.hpp"
 #include "scv_bt_planner/profiles.hpp"
@@ -29,6 +30,7 @@ struct PauseRequest {
   double duration = 0.0;
   std::string node_id;
   std::string reason;
+  bool quiet = false;   // 주기 갱신(정지 유지) — 호스트가 매번 INFO 로그를 남기지 않는다
 };
 
 struct Context {
@@ -60,6 +62,13 @@ struct Context {
   std::vector<std::string> hazard_log;                // 이번 틱의 재배치·건너뜀 기록(노드가 로그로 출력)
   double hazard_seen_t = -1e9;                        // 판정 범위 안에서 위험(재배치·빈 곳 없음)을 마지막으로 본 시각(steady)
   bool hazardRecent(double window = 3.0) const { return now - hazard_seen_t <= window; }
+  // 횡단보도 상태기 (CrosswalkStop 노드). 폴리곤·점유·검출·map 자세는 노드가 채우고, 경로 polyline 은
+  // CrosswalkStop 이 path + map_origin_utm 으로 만든다(노드 좌표는 절대 UTM).
+  CrosswalkMonitor crosswalk;
+  CrosswalkMonitor::Input crosswalk_in;
+  std::optional<std::pair<double, double>> map_origin_utm;   // datum (UTM easting, northing)
+  double crosswalk_pause_sec = 0.6;       // 정지 유지 pause_command 한 번의 길이 [s]
+  double crosswalk_pause_refresh = 0.2;   // 그 재발행 주기 [s] (pause_sec 보다 짧아야 끊기지 않는다)
 
   // ---------- 출력 (트리가 채우고 ROS 노드가 소비) ----------
   bool request_stop = false;
@@ -74,6 +83,11 @@ struct Context {
   std::optional<std::string> localization_hint;
   std::set<std::string> pause_sent_for;  // PauseBeforeEntry 발동 이력 (노드 ID)
   std::string last_selected_zone;
+  // 횡단보도 출력 (CrosswalkStop): 정지 유지 중이면 정체 에스컬레이션을 멈춘다(의도된 정지).
+  bool crosswalk_hold = false;
+  std::optional<double> speed_cap;        // 최고 속도 상한(APPROACH/CROSSING). nullopt = 없음
+  std::string crosswalk_assist;           // 비어 있지 않으면 이번 틱 assist 요청 문구
+  std::vector<std::string> crosswalk_log; // 이번 틱 상태 전이 사유
 
   // 틱마다 초기화되는 출력만 지운다 (이력·상태기계는 유지)
   void resetTick();
@@ -213,6 +227,28 @@ public:
 private:
   Context& ctx_;
   std::optional<double> sec_;
+};
+
+// 횡단보도 폴리곤(semantic layer) 상태기를 한 틱 돌린다. 폴리곤 기반 로직이 맡으면(enable·폴리곤 있음) SUCCESS,
+// 아니면 FAILURE — 트리는 Fallback 으로 기존 zone 기반 PauseBeforeEntry 로 간다(동등성).
+// STOPPED 동안 crosswalk_hold + pause_command 주기 재발행(정지 유지), APPROACH/CROSSING 은 speed_cap.
+class CrosswalkStop : public BT::SyncActionNode {
+public:
+  CrosswalkStop(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::SyncActionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override;
+private:
+  Context& ctx_;
+  double last_pause_t_ = -1e9;
+};
+
+// 횡단보도 상태기가 NONE 이 아니면(APPROACH/STOPPED/CROSSING) SUCCESS — 행동 선택에서 crosswalk 오버레이.
+class CrosswalkActive : public BT::ConditionNode {
+public:
+  CrosswalkActive(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override;
+private: Context& ctx_;
 };
 
 class Drive : public BT::SyncActionNode {
