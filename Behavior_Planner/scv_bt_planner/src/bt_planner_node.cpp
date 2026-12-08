@@ -35,6 +35,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2/LinearMath/Quaternion.h>
@@ -250,6 +251,10 @@ private:
     declare_parameter("crosswalk.stop_tolerance_m", 0.3);
     declare_parameter("crosswalk.approach_speed", 0.5);
     declare_parameter("crosswalk.cross_speed", 1.0);
+    declare_parameter("crosswalk.signal.enable", true);
+    declare_parameter("crosswalk.signal.topic", "/tl/state_id");
+    declare_parameter("crosswalk.signal.timeout_s", 2.5);
+    declare_parameter("crosswalk.signal.wait_timeout_s", 120.0);
     declare_parameter("crosswalk.min_stop_s", 2.0);
     // min_stop_s 는 |v| < stopped_speed_eps 가 된 시점부터. 속도: /hunter_status.linear_velocity(바퀴 실측) 우선,
     // 없으면 위치 토픽(Odometry) twist. speed_timeout_s 보다 오래되면 미상 → 정지 명령 시점부터(폴백).
@@ -277,6 +282,9 @@ private:
     cp.stop_tolerance_m = get_parameter("crosswalk.stop_tolerance_m").as_double();
     cp.approach_speed = get_parameter("crosswalk.approach_speed").as_double();
     cp.cross_speed = get_parameter("crosswalk.cross_speed").as_double();
+    cp.use_signal = get_parameter("crosswalk.signal.enable").as_bool();
+    cp.signal_wait_timeout_s = get_parameter("crosswalk.signal.wait_timeout_s").as_double();
+    xw_sig_timeout_ = get_parameter("crosswalk.signal.timeout_s").as_double();
     cp.min_stop_s = get_parameter("crosswalk.min_stop_s").as_double();
     cp.stopped_speed_eps = get_parameter("crosswalk.stopped_speed_eps").as_double();
     xw_speed_timeout_ = get_parameter("crosswalk.speed_timeout_s").as_double();
@@ -472,6 +480,16 @@ private:
           xw_cloud_ = m; xw_occ_rx_t_ = steadyNow(); xw_occ_dirty_ = true;
         });
     }
+    if (ctx_.crosswalk.params().use_signal) {
+      // 신호등 인식(tl_roi_infer /tl/state_id: 0 미인식, 1 red, 2 yellow, 3 green, 4 left). keepalive 1 s — timeout 안의 것만 쓴다.
+      const std::string st = get_parameter("crosswalk.signal.topic").as_string();
+      xw_sig_sub_ = create_subscription<std_msgs::msg::Int32>(
+        st, rclcpp::QoS(10).reliable(), [this](std_msgs::msg::Int32::ConstSharedPtr m) {
+          xw_sig_ = m->data; xw_sig_rx_t_ = steadyNow();
+        });
+      RCLCPP_INFO(get_logger(), "[XW] signal: topic=%s timeout=%.1f s (red/yellow = wait, green = go, none = vehicle rule)",
+                  st.c_str(), xw_sig_timeout_);
+    }
     if (ctx_.crosswalk.params().watch_vehicles) {
       const std::string rt = get_parameter("crosswalk.vehicle.cloud_topic").as_string();
       xw_road_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -647,6 +665,7 @@ private:
       xw_speed_src_ = src;
     }
     fillRoadPoints(now);
+    in.signal = (now - xw_sig_rx_t_ <= xw_sig_timeout_ && xw_sig_ >= 1 && xw_sig_ <= 3) ? xw_sig_ : 0;
     in.detections.clear();
     if (xw_use_pcdet_ && now - xw_det_rx_t_ <= xw_det_timeout_) in.detections = xw_dets_;
     if (vis) in.detections.insert(in.detections.end(), xw_vis_dets_.begin(), xw_vis_dets_.end());
@@ -1549,6 +1568,10 @@ private:
   std::vector<xw::Pt3> xw_pts3_, xw_road_pts3_;
   sensor_msgs::msg::PointCloud2::ConstSharedPtr xw_road_cloud_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr xw_road_sub_;
+  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr xw_sig_sub_;
+  int xw_sig_ = 0;
+  double xw_sig_rx_t_ = -1e18;
+  double xw_sig_timeout_ = 2.5;
   double xw_road_rx_t_ = -1e9;
   bool xw_road_dirty_ = false;
   double xw_speed_timeout_ = 0.5, hunter_speed_ = 0.0, hunter_speed_t_ = -1e9, odom_speed_ = 0.0, odom_speed_t_ = -1e9;

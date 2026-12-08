@@ -137,6 +137,13 @@ bt_planner:
       stop_tolerance_m: 0.3
       approach_speed: 0.5                # [m/s] APPROACH 최고 속도
       cross_speed: 1.0                   # [m/s] STOPPED(재출발)·CROSSING 최고 속도 (12-08: 0.5 → 1.0, 차도 위 시간을 줄인다)
+      # 신호등(12-08): 인식된 신호가 있으면 따른다 — 빨강·노랑 = 대기, 초록 = 출발(접근 차량 조건을 보지 않음).
+      # 인식 못함(0)·좌회전(4)·끊김(timeout_s)이면 차량 감시 규칙 그대로. 건너는 중 빨강으로 바뀌어도 끝까지 건넌다.
+      signal:
+        enable: true
+        topic: "/tl/state_id"            # std_msgs/Int32 (tl_roi_infer): 0 미인식, 1 red, 2 yellow, 3 green, 4 left
+        timeout_s: 2.5                   # 발행 쪽 keepalive 1 s
+        wait_timeout_s: 120.0            # 빨강 대기 중 assist 까지(일반 대기는 wait_timeout_s)
       min_stop_s: 2.0                    # 차량이 물리적으로 멈춘 시점(|v| < stopped_speed_eps)부터
       stopped_speed_eps: 0.05            # [m/s]
       speed_timeout_s: 0.5               # 속도(/hunter_status → odom twist)가 이보다 오래되면 미상 → 정지 명령 시점부터(폴백)

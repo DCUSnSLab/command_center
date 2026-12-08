@@ -8,6 +8,9 @@
 //       출발 가능(12-08 개정, 인도 → 횡단보도 → 인도 전제): 차도 양방향에서 접근하는 차량이 없음(watch_vehicles).
 //       횡단보도 위 보행자는 출발 조건이 아니다(함께 건넌다 — 회피는 지역 경로계획 몫). wait_pedestrians=true 면
 //       종전 규칙(폴리곤 점유·보행자 검출이 비어야 출발)을 함께 건다.
+//       신호등(12-08): 신호를 인식했으면(Input.signal) 신호를 따른다 — 빨강·노랑 = 출발하지 않음, 초록 = 출발 가능
+//       (접근 차량·보행자 조건을 보지 않는다. 건너는 중 충돌 예상 정지는 그대로). 인식하지 못했으면 위 규칙 그대로.
+//       건너는 중 빨강으로 바뀌어도 멈추지 않고 끝까지 건넌다.
 //   STOPPED ──(wait_timeout_s 초과)──▶ 계속 정지 + assist 1회(이후 assist_repeat_s 마다). CREEP 없음
 //   CROSSING : speed ≤ cross_speed. 접근 차량마다 충돌 예상을 따진다(12-08 세분화, cross_yield_predict):
 //       - 차량이 아직 그 차의 차로 앞에 있고(멈출 수 있음), 차량이 차로를 지나는 시간과 차가 경로를 지나는 시간이 겹침 → 정지(yield)
@@ -120,6 +123,9 @@ public:
     double car_fresh_s = 0.7;             // 진행 방향 맨 앞 칸이 채워진 지 이 시간 안이어야 움직이는 물체(빈 곳으로 들어감)
     double car_cell_gap_s = 0.5;          // 칸이 이만큼 안 보이면 '비었다'로 되돌린다
     double car_resume_hold_s = 1.5;       // CROSSING 양보 정지 해제: 정지 대상 차량 없음이 이만큼 연속
+    // --- 신호등(12-08) ---
+    bool use_signal = true;               // 인식된 신호가 있으면 따른다
+    double signal_wait_timeout_s = 120.0; // 빨강 대기 중에는 wait_timeout_s 대신 이 시간 뒤에 assist
     // --- 건너는 중 충돌 예상(12-08 세분화) ---
     bool cross_yield_predict = true;      // false = 접근 차량이 있으면 무조건 정지(종전)
     double car_conflict_margin_m = 0.5;   // 차로·경로 띠에 더하는 공간 여유
@@ -169,6 +175,7 @@ public:
     std::vector<xw::Pt> road_pts;
     double road_t = -1.0;
     std::string road_unknown;
+    int signal = 0;                       // 신호등(신선한 것만): 0 = 인식 못함, 1 = 빨강, 2 = 노랑, 3 = 초록
   };
   struct Output {
     State state = State::NONE;
@@ -190,6 +197,7 @@ public:
     std::string road;                     // "off" | "ok" | "unknown: <사유>"
     bool yield = false;                   // CROSSING 중 접근 차량 때문에 정지
     double yield_s = 0.0;
+    std::string signal = "none";          // "none" | "red" | "yellow" | "green"
   };
 
   CrosswalkMonitor() = default;

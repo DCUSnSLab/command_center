@@ -703,6 +703,8 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
   out_.peds.clear();
   out_.occ_points = in.occ_points;
   out_.vision = in.vision;
+  const int sig = (p_.use_signal && in.signal >= 1 && in.signal <= 3) ? in.signal : 0;
+  out_.signal = sig == 1 ? "red" : (sig == 2 ? "yellow" : (sig == 3 ? "green" : "none"));
   out_.occ_unknown = in.occ_points < 0 ? (in.occ_unknown.empty() ? std::string("unknown") : in.occ_unknown) : "";
   out_.stopped_s = 0.0;
   out_.still_s = 0.0;
@@ -796,15 +798,17 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     out_.peds = peds_in_area();
     if (const auto c = findCandidate(in, target_)) out_.dist_to_stop = c->s_entry - p_.stop_offset_m - c->s_vehicle;
     const bool occ_clear = in.occ_points >= 0 && in.occ_points < p_.occupancy_min_points;
-    const bool clear = (!p_.wait_pedestrians || (occ_clear && out_.peds.empty())) && road_clear;
+    // 신호를 인식했으면 신호를 따른다(초록 = 출발 가능, 빨강·노랑 = 대기). 아니면 현행 규칙.
+    const bool clear = sig == 3 ? true : (sig != 0 ? false
+                       : (!p_.wait_pedestrians || (occ_clear && out_.peds.empty())) && road_clear);
     if (clear) {
       if (!clear_since_) clear_since_ = now;
     } else {
       clear_since_.reset();
     }
     if (still_t_ && out_.still_s >= p_.min_stop_s - 1e-9 && clear_since_ && now - *clear_since_ >= p_.clear_hold_s - 1e-9) {
-      std::snprintf(why, sizeof(why), "stopped %.1f s (still %.1f s), clear for %.1f s (cars=%zu road=%s occ=%d peds=%zu%s)",
-                    out_.stopped_s, out_.still_s, now - *clear_since_, out_.cars.size(),
+      std::snprintf(why, sizeof(why), "stopped %.1f s (still %.1f s), clear for %.1f s (signal=%s cars=%zu road=%s occ=%d peds=%zu%s)",
+                    out_.stopped_s, out_.still_s, now - *clear_since_, out_.signal.c_str(), out_.cars.size(),
                     out_.road.c_str(), in.occ_points,
                     out_.peds.size(), p_.wait_pedestrians ? "" : " not gating");
       // CROSSING 진출 기준점: 진입 뒤 첫 진출 교차
@@ -812,16 +816,16 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
       if (const auto c = findCandidate(in, target_)) exit_ = c->exit;
       enter(State::CROSSING, now, why);
       out_.hold = false;
-    } else if (!clear && out_.stopped_s >= p_.wait_timeout_s &&
+    } else if (!clear && out_.stopped_s >= (sig == 1 || sig == 2 ? std::max(p_.signal_wait_timeout_s, p_.wait_timeout_s) : p_.wait_timeout_s) &&
                (!last_assist_t_ || now - *last_assist_t_ >= p_.assist_repeat_s)) {
       out_.assist = true;
       std::string ids;
       for (const auto& s : out_.peds) ids += (ids.empty() ? "" : ",") + s;
       const std::string occ = in.occ_points >= 0 ? std::to_string(in.occ_points) : "unknown: " + out_.occ_unknown;
       std::snprintf(why, sizeof(why),
-                    "crosswalk %s: waiting %.0f s (occ=%s peds=[%s] road=%s cars=[%s]); holding before entry, "
+                    "crosswalk %s: waiting %.0f s (signal=%s occ=%s peds=[%s] road=%s cars=[%s]); holding before entry, "
                     "operator attention requested",
-                    polys_[target_].id.c_str(), out_.stopped_s, occ.c_str(), ids.c_str(), out_.road.c_str(),
+                    polys_[target_].id.c_str(), out_.stopped_s, out_.signal.c_str(), occ.c_str(), ids.c_str(), out_.road.c_str(),
                     carsText().c_str());
       out_.assist_msg = why;
       if (!last_assist_t_) out_.log.push_back(std::string("STOPPED wait_timeout: ") + why);
@@ -939,6 +943,7 @@ std::string CrosswalkMonitor::toJson() const
   j["cars"] = cars;
   j["yield"] = out_.yield;
   j["yield_s"] = std::round(out_.yield_s * 100.0) / 100.0;
+  j["signal"] = out_.signal;
   return j.dump();
 }
 

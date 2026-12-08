@@ -646,6 +646,7 @@ struct RoadSim {
   const double dt = 0.05;
   std::vector<Obj> objs;
   bool road_known = true;
+  std::function<int(double)> signal;
   int occ = 0;
   std::vector<CrosswalkMonitor::Detection> dets;
   CrosswalkMonitor::Input in;
@@ -662,6 +663,7 @@ struct RoadSim {
     in.path = straightPath();
     in.occ_points = occ;
     in.detections = dets;
+    in.signal = signal ? signal(t) : 0;
     if (!road_known) {
       in.road_t = -1.0;
       in.road_unknown = "test";
@@ -883,4 +885,53 @@ TEST(XwCarPredict, LegacyAlwaysStopOption)
   s.addCarWhenAt(14.0, 14.0, 27.0, 6.0);
   s.runUntil(120.0);
   EXPECT_TRUE(s.yield_t.has_value()) << "종전 규칙: 차로 안이어도 선다";
+}
+
+// ---------------------------------------------------------------- 신호등(12-08): 인식했으면 따른다
+TEST(XwSignal, RedHoldsOnEmptyRoadAndGreenReleases)
+{
+  RoadSim s;
+  s.signal = [](double t) { return t < 40.0 ? 1 : 3; };
+  s.runUntil(120.0);
+  ASSERT_TRUE(s.stop_t && s.cross_t && s.done_t);
+  EXPECT_GE(*s.cross_t, 40.0 + 1.5 - 0.1) << "빨강 동안은 차도가 비어도 출발하지 않는다";
+  EXPECT_LE(*s.cross_t, 40.0 + 1.5 + 0.2);
+  EXPECT_EQ(s.assists, 0) << "빨강 대기는 signal_wait_timeout_s 까지 도움 요청 없음";
+}
+
+TEST(XwSignal, GreenDepartsEvenWithApproachingCarButPredictionStillStops)
+{
+  RoadSim s;
+  s.signal = [](double) { return 3; };
+  // 반대 차로(x=15.5)로 계속 다가오는 차들 — 신호가 없으면 정지선에서 기다릴 상황
+  for (int k = 0; k < 3; ++k) {
+    s.objs.push_back({[k](double t) { const double y = 60.0 + 30.0 * k - 6.0 * (t - 12.0); return std::optional<Pt>(Pt{15.5, y}); }});
+  }
+  s.runUntil(120.0);
+  ASSERT_TRUE(s.stop_t && s.cross_t);
+  EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.3) << "초록이면 최소 정지 뒤 출발";
+  EXPECT_TRUE(s.yield_t.has_value()) << "신호를 무시하고 오는 차에는 차로 앞에서 선다";
+  EXPECT_GE(s.x, 29.0);
+}
+
+TEST(XwSignal, NoSignalKeepsVehicleRule_AndRedWhileCrossingDoesNotStop)
+{
+  RoadSim s;
+  s.signal = [&s](double) { return s.cross_t ? 1 : 0; };   // 건너기 시작하자 빨강
+  s.runUntil(120.0);
+  ASSERT_TRUE(s.stop_t && s.cross_t && s.done_t);
+  EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.2);
+  EXPECT_FALSE(s.yield_t.has_value());
+  EXPECT_NE(s.m.toJson().find("\"signal\""), std::string::npos);
+}
+
+TEST(XwSignal, RedAssistsAfterSignalTimeout)
+{
+  RoadSim s;
+  s.signal = [](double) { return 1; };
+  s.runUntil(100.0);
+  EXPECT_EQ(s.assists, 0);
+  s.runUntil(150.0);
+  EXPECT_GE(s.assists, 1);
+  EXPECT_FALSE(s.cross_t.has_value());
 }
