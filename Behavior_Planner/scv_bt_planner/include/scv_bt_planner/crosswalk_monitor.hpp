@@ -118,6 +118,9 @@ public:
     double car_vel_window_s = 0.5;        // 속도 = 이 구간의 변위 / 시간
     double car_vel_min_window_s = 0.25;   // 이보다 짧으면 속도 미정
     double car_track_timeout_s = 0.5;
+    // 확정된 차(위험 확정) 추적은 이 시간까지 안 보여도 유지하고, 그동안 위치를 속도로 민다(12-10: 짧은 가림이 반복되면
+    // 확정이 풀려 다가오는 차 앞에서 출발하던 것 — 트래커 경로 trk_track_timeout_s 와 같은 1.0 s). 미확정은 위 값.
+    double car_confirmed_timeout_s = 1.0;
     int car_confirm_hits = 2;             // 연속 이 횟수 이상 위험 판정이어야 차량으로 확정
     double car_band_margin_m = 1.0;       // 폴리곤 옆 가장자리 + 이 거리 = 횡단 띠(움직이는 물체가 걸쳐 있으면 위험)
     double car_fresh_s = 0.7;             // 진행 방향 맨 앞 칸이 채워진 지 이 시간 안이어야 움직이는 물체(빈 곳으로 들어감)

@@ -106,6 +106,7 @@ bt_planner:
         vel_window_s: 0.5                # 속도 = 이 구간 변위 / 시간
         vel_min_window_s: 0.25
         track_timeout_s: 0.5
+        confirmed_timeout_s: 1.0         # 12-10: 확정 차는 가려져도 이만큼 유지하고 속도로 민다(짧은 가림이 반복되면 확정이 풀려 출발하던 것)
         confirm_hits: 2                  # 연속 판정 횟수(점군 주기 단위)
         band_margin_m: 1.0               # 횡단보도 폭 + 이 거리 안을 움직이는 물체가 지나는 중이면 위험
         resume_hold_s: 1.5               # 건너는 중 양보 정지 해제: 정지 대상 차량 없음이 이만큼 연속

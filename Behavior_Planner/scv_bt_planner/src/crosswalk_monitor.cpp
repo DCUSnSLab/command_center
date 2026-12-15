@@ -442,10 +442,14 @@ void CrosswalkMonitor::updateRoad(const Input& in)
       const int mode = c.vmin > 0.0 ? 1 : (c.vmax < 0.0 ? -1 : 0);
       tr.mode = mode;
       tr.hist.push_back({t, c.vmin, c.vmax});
-      while (tr.hist.size() > 1 && t - tr.hist.front().t > p_.car_vel_window_s) tr.hist.pop_front();
+      // 창 밖이어도 샘플 3개까지 남긴다 — 가림으로 프레임이 빠지면 창에 3개가 안 모여 판정 불가가 되고, 아래 리셋이
+      // 확정을 풀었다(12-10 검토: 듬성한 가림이 반복되면 확정이 영영 안 돼 다가오는 차 앞에서 출발). 트래커 경로와 같은 규칙.
+      while (tr.hist.size() > 3 && t - tr.hist.front().t > p_.car_vel_window_s + 1e-9) tr.hist.pop_front();
       const double span = t - tr.hist.front().t;
       bool rigid = false;
+      bool determined = false;   // 이번 창으로 '움직임/아님'을 판정할 수 있었나(샘플 3개 이상, 창 길이 충분)
       if (span >= p_.car_vel_min_window_s - 1e-9 && span > 0.0) {
+        determined = tr.hist.size() >= 3;
         // 양 끝의 속도를 따로 잰다. 실제로 움직이는 물체는 양 끝이 같은 쪽으로 움직이고, 서 있는 물체의 보이는 범위가
         // 변할 때(가림·조각남)는 한쪽 끝만 움직인다 — 후자를 차량으로 세지 않는다(12-08 Isaac f_car_stops 오판).
         const double lo = (c.vmin - tr.hist.front().vmin) / span, hi = (c.vmax - tr.hist.front().vmax) / span;
@@ -486,13 +490,20 @@ void CrosswalkMonitor::updateRoad(const Input& in)
       const bool moving = tr.vel_ok && rigid && std::fabs(tr.vel) >= p_.car_min_speed;
       const bool toward = mode != 0 && mode * tr.vel < 0.0;
       const bool in_band = c.vmax >= band0 && c.vmin <= band1;
-      tr.hazard_hits = (moving && (toward || in_band)) ? tr.hazard_hits + 1 : 0;
+      // 확정된 차는 판정 불가 창에서 풀지 않는다 — 판정 가능한 창이 '안 움직임'을 보여야 푼다
+      if (determined || tr.hazard_hits < p_.car_confirm_hits)
+        tr.hazard_hits = (moving && (toward || in_band)) ? tr.hazard_hits + 1 : 0;
     };
     for (size_t ti = 0; ti < tracks_.size(); ++ti) {
       if (t_of[ti] >= 0) apply(tracks_[ti], cls[t_of[ti]]);
     }
     tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
-                                 [&](const Track& tr) { return t - tr.last_t > p_.car_track_timeout_s; }),
+                                 [&](const Track& tr) {
+                                   const bool confirmed = tr.hazard_hits >= p_.car_confirm_hits;
+                                   return t - tr.last_t > (confirmed ? std::max(p_.car_track_timeout_s,
+                                                                                p_.car_confirmed_timeout_s)
+                                                                     : p_.car_track_timeout_s);
+                                 }),
                   tracks_.end());
     for (size_t ci = 0; ci < cls.size(); ++ci) {
       if (c_of[ci] >= 0) continue;
@@ -510,10 +521,24 @@ void CrosswalkMonitor::updateRoad(const Input& in)
     if (tr.hazard_hits < p_.car_confirm_hits) continue;
     Car car;
     car.id = tr.id;
-    car.v = tr.mode > 0 ? tr.vmin : (tr.mode < 0 ? tr.vmax : tr.v);
+    // 이번 점군에 안 보인 확정 차는 마지막으로 본 범위 + 속도·경과(최신 점군 stamp 까지)로 민다 — 멈춘 자리에 두면
+    // 다가오는 차가 실제보다 멀리 보인다(트래커 경로 C7 과 같은 규칙)
+    const double dv = tr.vel_ok ? tr.vel * std::max(road_last_t_ - tr.last_t, 0.0) : 0.0;
     car.speed = tr.vel;
     car.u0 = tr.umin; car.u1 = tr.umax;
-    car.vmin = tr.vmin; car.vmax = tr.vmax;
+    // 보이는 폭이 가정 폭보다 좁고 먼 쪽 끝이 감시 띠 먼 가장자리(u1 - edge_margin)에 닿아 있으면 그 끝은 띠에 잘린 것 —
+    // 가까운 쪽 끝(경로를 향한 면, 실측)을 기준으로 먼 쪽으로만 넓힌다. assessCars 의 대칭 확장은 잘린 폭의 절반만큼
+    // 차로를 차량 쪽으로 당겨 'go'(이미 차로 안)가 일찍 켜졌다(12-10 검토: cross_speed 1.0 에서 먼 차로 차 앞으로 주행).
+    {
+      const double tol = 0.5 * std::max(p_.car_cluster_cell_m, 0.05);
+      const bool clip_lo = car.u0 <= f.u0 + p_.car_edge_margin_m + tol;
+      const bool clip_hi = car.u1 >= f.u1 - p_.car_edge_margin_m - tol;
+      if (car.u1 - car.u0 < p_.car_assumed_width_m && clip_hi && !clip_lo) car.u1 = car.u0 + p_.car_assumed_width_m;
+    }
+    car.vmin = tr.vmin + dv; car.vmax = tr.vmax + dv;
+    // 표시용 v(가까운 끝)는 민 범위로 다시 고른다 — 경로를 지나간 뒤에도 옛 방향의 끝을 내던 것(판정에는 vmin/vmax 만 쓴다)
+    const int omode = car.vmin > 0.0 ? 1 : (car.vmax < 0.0 ? -1 : 0);
+    car.v = omode > 0 ? car.vmin : (omode < 0 ? car.vmax : tr.v + dv);
     out_.cars.push_back(car);
   }
 }

@@ -3,6 +3,7 @@
 // 기본 장면: 경로 = 동쪽 직선 y=0 (x 0→30). 횡단보도 폴리곤 x∈[12,16](경로 방향 폭 4 m) × y∈[-3.5,3.5](길이 7 m).
 // 진입 교차점 x=12 → 정지선 x=11 (stop_offset 1.0).
 #include <gtest/gtest.h>
+#include <limits>
 
 #include <cmath>
 #include <functional>
@@ -934,4 +935,95 @@ TEST(XwSignal, RedAssistsAfterSignalTimeout)
   s.runUntil(150.0);
   EXPECT_GE(s.assists, 1);
   EXPECT_FALSE(s.cross_t.has_value());
+}
+
+// 12-10 점군 경로 가림(검토 재현): 확정된 차의 군집이 몇 프레임 사라졌다 나타나도 차는 계속 out.cars 에 있고,
+// 안 보이는 동안 위치를 속도로 민다. 짧은 가림이 반복돼도 차가 지나가기 전에는 출발하지 않는다.
+TEST(XwCar, CloudGapKeepsConfirmedCarAndExtrapolates)
+{
+  for (int n : {1, 2, 3, 4, 8}) {
+    CrosswalkMonitor m;
+    m.setPolygons({xwPoly()});
+    CrosswalkMonitor::Input in;
+    in.pose = Pt{10.0, 0.0};
+    in.path = straightPath();
+    for (int k = 0; k <= 8 + n + 8; ++k) {
+      const double t = 0.1 * k;
+      in.road_t = t;
+      in.road_pts.clear();
+      const bool hid = k > 8 && k <= 8 + n;
+      if (!hid) in.road_pts = footprint(Pt{14, -20.0 + 6.0 * t}, 1.8, 4.4);
+      const auto& o = m.update(t, in);
+      if (k < 4) continue;
+      ASSERT_EQ(o.cars.size(), 1u) << "n=" << n << " k=" << k;
+      EXPECT_NEAR(o.cars[0].vmax, -20.0 + 6.0 * t + 2.2, 0.25) << "n=" << n << " k=" << k << " (안 보이는 동안 멈춤?)";
+    }
+  }
+}
+
+TEST(XwCar, CloudShortDropoutsDoNotReleaseDeparture)
+{
+  for (auto pr : std::vector<std::pair<int, int>>{{1, 2}, {3, 3}, {4, 6}}) {
+    RoadSim s;
+    while (!s.stop_t && s.t < 60.0) s.step();
+    ASSERT_TRUE(s.stop_t.has_value());
+    const double t0 = s.t;
+    int frame = 0;
+    s.objs.push_back({[t0, &frame, pr](double t) {
+      const int k = frame++;
+      if (k >= 10 && (k - 10) % (pr.first + pr.second) >= pr.first) return std::optional<Pt>();
+      return std::optional<Pt>(Pt{14, -26.0 + 3.0 * (t - t0)});
+    }});
+    while (s.t < t0 + 30.0 && !s.cross_t) s.step();
+    ASSERT_TRUE(s.cross_t.has_value());
+    const double t_rear_clear = t0 + (26.0 + 4.5 + 2.2) / 3.0;
+    EXPECT_GE(*s.cross_t, t_rear_clear) << pr.first << "on/" << pr.second << "off: t0+" << *s.cross_t - t0
+                                        << " 에 출발 — 차가 아직 다가오는 중";
+  }
+}
+
+// 12-10 검토: 먼 차로 차의 먼 쪽이 감시 띠 가장자리(u1 - car_edge_margin_m)에 잘리면 assessCars 의 대칭 확장이 차로를
+// 차량 쪽으로 당겨, cross_speed 1.0(설정값)에서 'go'(이미 차로 안)가 일찍 켜져 차 앞으로 주행했다.
+TEST(XwCarPredict, FarLaneCarClippedByStripEdgeKeepsNearEdge)
+{
+  for (const double cs : {0.5, 1.0}) {
+    CrosswalkMonitor::Params p;
+    p.cross_speed = cs;
+    RoadSim s(p);
+    // 차 x∈[14.6,16.4] — 감시 띠는 x ≤ 15.7(폴리곤 16 - edge 0.3)까지라 먼 쪽 0.7 m 가 잘린다. 보이는 폭 1.0 m.
+    s.addCarWhenAt(12.0, 15.5, 27.0, 6.0);
+    bool saw_go = false;
+    double lane0 = std::numeric_limits<double>::quiet_NaN();
+    while (s.t < 120.0 && s.x < 29.0) {
+      s.step();
+      for (const auto& c : s.m.output().cars) {
+        if (c.act == "go") saw_go = true;
+        if (!c.act.empty() && std::isnan(lane0)) lane0 = c.u0;
+      }
+    }
+    EXPECT_FALSE(saw_go) << "cs=" << cs << ": 차로가 당겨져 '이미 차로 안'으로 오판";
+    EXPECT_NEAR(lane0, 14.6 - 12.0, 0.05) << "cs=" << cs << ": 차로 가까운 끝 = 보이는 면(실측)";
+    ASSERT_TRUE(s.yield_t.has_value()) << "cs=" << cs;
+    EXPECT_LE(s.yield_x1 + 0.8, 14.6 - 0.2) << "cs=" << cs;
+    EXPECT_GE(s.x, 29.0);
+  }
+}
+
+TEST(XwCar, CloudSparseCarSeenEveryThirdFrameIsConfirmed)
+{
+  // 3 프레임에 1번만 보이는 다가오는 차도 확정된다(창 밖 샘플 3개 유지 — 되돌리면 이 시험이 깨진다, 12-10 검토)
+  CrosswalkMonitor m;
+  m.setPolygons({xwPoly()});
+  CrosswalkMonitor::Input in;
+  in.pose = Pt{10.0, 0.0};
+  in.path = straightPath();
+  bool confirmed = false;
+  for (int k = 0; k <= 40 && !confirmed; ++k) {
+    const double t = 0.1 * k;
+    in.road_t = t;
+    in.road_pts.clear();
+    if (k % 3 == 0) in.road_pts = footprint(Pt{14, -26.0 + 6.0 * t}, 1.8, 4.4);
+    confirmed = !m.update(t, in).cars.empty();
+  }
+  EXPECT_TRUE(confirmed);
 }

@@ -234,6 +234,7 @@ private:
     declare_parameter("crosswalk.vehicle.vel_window_s", 0.5);
     declare_parameter("crosswalk.vehicle.vel_min_window_s", 0.25);
     declare_parameter("crosswalk.vehicle.track_timeout_s", 0.5);
+    declare_parameter("crosswalk.vehicle.confirmed_timeout_s", 1.0);   // 확정 차는 이만큼 안 보여도 유지·외삽(가림 대비)
     declare_parameter("crosswalk.vehicle.confirm_hits", 2);
     declare_parameter("crosswalk.vehicle.band_margin_m", 1.0);
     declare_parameter("crosswalk.vehicle.resume_hold_s", 1.5);
@@ -311,6 +312,7 @@ private:
     cp.car_vel_window_s = get_parameter("crosswalk.vehicle.vel_window_s").as_double();
     cp.car_vel_min_window_s = get_parameter("crosswalk.vehicle.vel_min_window_s").as_double();
     cp.car_track_timeout_s = get_parameter("crosswalk.vehicle.track_timeout_s").as_double();
+    cp.car_confirmed_timeout_s = get_parameter("crosswalk.vehicle.confirmed_timeout_s").as_double();
     cp.car_confirm_hits = static_cast<int>(get_parameter("crosswalk.vehicle.confirm_hits").as_int());
     cp.car_band_margin_m = get_parameter("crosswalk.vehicle.band_margin_m").as_double();
     cp.car_resume_hold_s = get_parameter("crosswalk.vehicle.resume_hold_s").as_double();
