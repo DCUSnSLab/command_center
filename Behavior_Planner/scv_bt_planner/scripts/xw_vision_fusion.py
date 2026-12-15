@@ -235,16 +235,22 @@ def main():
             self.create_subscription(PointCloud2, cloud_topic, self.cloud_cb, qos_profile_sensor_data)
             self.create_subscription(DetectionArray, det_topic, self.det_cb, 5)
             self.pub = self.create_publisher(MarkerArray, out_topic, 10)
-            self.n = {"msgs": 0, "peds": 0, "lidar": 0, "ground": 0, "lost": 0, "nocloud": 0}   # nocloud = 맞는 점군 없음
+            # nocloud = 맞는 점군 없음, blind = 사람을 봤지만 위치 추정을 못 돌려 발행하지 않은 메시지 수
+            self.n = {"msgs": 0, "peds": 0, "lidar": 0, "ground": 0, "lost": 0, "nocloud": 0, "blind": 0}
             self.get_logger().info(f"xw_vision_fusion: {det_topic} + {cloud_topic} -> {out_topic} ({self.out_frame}) "
                                    f"classes={self.cls_map}")
 
         def info_cb(self, m):
-            self.K_raw = np.array(m.k, dtype=float).reshape(3, 3)
-            if self.K is None:
-                self.K = self.K_raw   # 보정은 TF 가 생기면 locate_all 에서 한 번 계산
+            K = np.array(m.k, dtype=float).reshape(3, 3)
+            changed = (self.K_raw is None or not np.array_equal(K, self.K_raw) or self.cam_frame != m.header.frame_id
+                       or self.img_wh != (m.width, m.height))
+            self.K_raw = K
             self.cam_frame = m.header.frame_id
             self.img_wh = (m.width, m.height)
+            if changed:
+                # 보정(C·K)은 TF 가 생기면 correction() 에서 한 번 계산해 둔다 — camera_info 가 바뀌면(첫 메시지 K=0,
+                # 해상도·프레임 변경) 다시 계산하게 비운다(12-10 2차 검토: 첫 K 를 영영 캐시해 눈먼 채 '준비됨')
+                self.K, self.C = self.K_raw, None
 
         def cloud_cb(self, m):
             t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
@@ -258,7 +264,33 @@ def main():
             tr = t.transform.translation
             return quat_to_R((q.x, q.y, q.z, q.w)), np.array([tr.x, tr.y, tr.z])
 
+        def ready(self):
+            """위치 추정을 돌릴 수 있는가(camera_info·장착 보정·out_frame TF). 아니면 이 노드는 '눈먼' 상태다."""
+            if self.K is None or not self.cam_frame:
+                self.get_logger().warn("camera_info 없음 — 검출을 위치로 못 바꿈", throttle_duration_sec=5.0)
+                return False
+            Kr = self.K_raw
+            if (not np.all(np.isfinite(Kr)) or Kr[0, 0] <= 0 or Kr[1, 1] <= 0 or not self.img_wh
+                    or self.img_wh[0] <= 0 or self.img_wh[1] <= 0):
+                self.get_logger().warn(f"camera_info 비정상(fx={Kr[0, 0]}, fy={Kr[1, 1]}, 크기 {self.img_wh}) — 눈먼 상태",
+                                       throttle_duration_sec=5.0)
+                return False
+            if not self.correction():
+                return False
+            try:
+                self.tf(self.out_frame, self.cam_frame)
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().warn(f"TF {self.out_frame}<-{self.cam_frame} 없음: {e}", throttle_duration_sec=5.0)
+                return False
+            return True
+
         def det_cb(self, msg):
+            # 눈먼 동안은 사람 유무와 상관없이 아무것도 내지 않는다(12-10). 빈 배열도 BT 에는 '비전 신선, 시야 안 사람 없음'
+            # 이라 시야 안 라이다 점유 백업까지 꺼진다(fail-open). 안 내면 BT 비전 timeout(0.5 s) 뒤 라이다 백업이 맡는다.
+            # 사람을 본 프레임만 막으면 YOLO 가 놓친 프레임의 빈 배열이 비전을 계속 신선하게 만든다(12-10 검토).
+            if not self.ready():
+                self.n["blind"] += 1
+                return
             out = MarkerArray()
             stamp = msg.header.stamp
             items = []
@@ -270,11 +302,10 @@ def main():
                 ys = [q.y for q in d.bounding_box.points]
                 tid = str(d.track_id) if d.track_id >= 0 else f"v{i}"
                 items.append((cls, tid, (min(xs), min(ys), max(xs), max(ys))))
-            if items and self.K is not None:
-                self.locate_all(items, out, stamp)
-            elif items:
-                self.get_logger().warn("camera_info 없음 — 검출을 위치로 못 바꿈", throttle_duration_sec=5.0)
-            self.pub.publish(out)   # 빈 배열이라도 낸다(생존 신호)
+            if items and not self.locate_all(items, out, stamp):
+                self.n["blind"] += 1   # ready 직후 TF 가 사라진 경우 등 — 위와 같은 이유로 내지 않는다
+                return
+            self.pub.publish(out)   # 사람이 없으면(또는 위치를 낸 뒤) 빈 배열이라도 낸다(생존 신호)
             self.n["msgs"] += 1
             if self.n["msgs"] % 200 == 0:
                 self.get_logger().info(f"stats {self.n}")
@@ -297,13 +328,14 @@ def main():
             return True
 
         def locate_all(self, items, out, stamp):
+            """박스마다 위치를 out 에 더한다. 위치 추정을 돌리지 못했으면(보정·TF 없음) False."""
             if not self.correction():
-                return
+                return False
             try:
                 R_oc0, t_oc0 = self.tf(self.out_frame, self.cam_frame)
             except Exception as e:  # noqa: BLE001
                 self.get_logger().warn(f"TF {self.out_frame}<-{self.cam_frame} 없음: {e}", throttle_duration_sec=5.0)
-                return
+                return False
             T_oc = np.eye(4)
             T_oc[:3, :3], T_oc[:3, 3] = R_oc0, t_oc0
             T_oc = T_oc @ np.linalg.inv(self.C)   # out ← 보정 광학
@@ -346,6 +378,7 @@ def main():
                     continue
                 self.n["peds"] += 1
                 self.add_markers(out, stamp, cls, tid, p_out, len(out.markers))
+            return True
 
         def add_markers(self, out, stamp, cls, tid, p, k):
             life = Duration(seconds=0.6).to_msg()
