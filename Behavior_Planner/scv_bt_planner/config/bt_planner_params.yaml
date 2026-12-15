@@ -145,6 +145,13 @@ bt_planner:
         topic: "/tl/state_id"            # std_msgs/Int32 (tl_roi_infer): 0 미인식, 1 red, 2 yellow, 3 green, 4 left
         timeout_s: 2.5                   # 발행 쪽 keepalive 1 s
         wait_timeout_s: 120.0            # 빨강 대기 중 assist 까지(일반 대기는 wait_timeout_s)
+      # 영상 횡단보도 인식(scripts/xw_crosswalk_vision.py, 12-15) 대조. 켜도 판정은 그대로다(위치 기준은 semantic 폴리곤) —
+      # 상태 JSON "vxw":{st,d,diff} 와 로그([XW] vision crosswalk ...)로만 남긴다. st = stale|none|seen|confirmed.
+      vision_xw:
+        enable: false
+        topic: "/xw/vision/crosswalk"    # std_msgs/String JSON {state, near:[x,y](map), ...}
+        timeout_s: 1.0
+        report_range_m: 8.0              # 폴리곤이 없는 곳에서 이 거리 안에 확정되면 경고(기록만)
       min_stop_s: 2.0                    # 차량이 물리적으로 멈춘 시점(|v| < stopped_speed_eps)부터
       stopped_speed_eps: 0.05            # [m/s]
       speed_timeout_s: 0.5               # 속도(/hunter_status → odom twist)가 이보다 오래되면 미상 → 정지 명령 시점부터(폴백)

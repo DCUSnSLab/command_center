@@ -9,3 +9,10 @@ xw_vision_fusion:
     camera_flipped_180: false        # D555 는 정립(거꾸로 장착은 D435 3대)
     extrinsic_pitch_deg: -10.6
     extrinsic_yaw_deg: 3.4
+# 영상 횡단보도 인식 노드(scripts/xw_crosswalk_vision.py, 12-15)도 같은 카메라 보정을 쓴다. weights 는 실행할 때 준다.
+xw_crosswalk_vision:
+  ros__parameters:
+    camera_flipped_180: false
+    extrinsic_pitch_deg: -10.6
+    extrinsic_yaw_deg: 3.4
+    ground_z: 0.0                    # base_link 지면 z(12-02 bag 라이다 실측 중앙값 +0.02)

@@ -19,6 +19,7 @@
 #include <behaviortree_cpp/bt_factory.h>
 #include <behaviortree_cpp/loggers/bt_file_logger_v2.h>
 #include <behaviortree_cpp/loggers/groot2_publisher.h>
+#include <nlohmann/json.hpp>
 #include <command_center_interfaces/msg/controller_goal_status.hpp>
 #include <command_center_interfaces/msg/mppi_params.hpp>
 #include <command_center_interfaces/msg/multiple_waypoints.hpp>
@@ -256,6 +257,11 @@ private:
     declare_parameter("crosswalk.signal.topic", "/tl/state_id");
     declare_parameter("crosswalk.signal.timeout_s", 2.5);
     declare_parameter("crosswalk.signal.wait_timeout_s", 120.0);
+    // 영상 횡단보도 인식(scripts/xw_crosswalk_vision.py) 대조 — 기록만 하고 판정에는 쓰지 않는다(12-15)
+    declare_parameter("crosswalk.vision_xw.enable", false);
+    declare_parameter("crosswalk.vision_xw.topic", "/xw/vision/crosswalk");
+    declare_parameter("crosswalk.vision_xw.timeout_s", 1.0);
+    declare_parameter("crosswalk.vision_xw.report_range_m", 8.0);
     declare_parameter("crosswalk.min_stop_s", 2.0);
     // min_stop_s 는 |v| < stopped_speed_eps 가 된 시점부터. 속도: /hunter_status.linear_velocity(바퀴 실측) 우선,
     // 없으면 위치 토픽(Odometry) twist. speed_timeout_s 보다 오래되면 미상 → 정지 명령 시점부터(폴백).
@@ -286,6 +292,9 @@ private:
     cp.use_signal = get_parameter("crosswalk.signal.enable").as_bool();
     cp.signal_wait_timeout_s = get_parameter("crosswalk.signal.wait_timeout_s").as_double();
     xw_sig_timeout_ = get_parameter("crosswalk.signal.timeout_s").as_double();
+    xw_vxw_enable_ = get_parameter("crosswalk.vision_xw.enable").as_bool();
+    xw_vxw_timeout_ = get_parameter("crosswalk.vision_xw.timeout_s").as_double();
+    xw_vxw_range_ = get_parameter("crosswalk.vision_xw.report_range_m").as_double();
     cp.min_stop_s = get_parameter("crosswalk.min_stop_s").as_double();
     cp.stopped_speed_eps = get_parameter("crosswalk.stopped_speed_eps").as_double();
     xw_speed_timeout_ = get_parameter("crosswalk.speed_timeout_s").as_double();
@@ -491,6 +500,24 @@ private:
         });
       RCLCPP_INFO(get_logger(), "[XW] signal: topic=%s timeout=%.1f s (red/yellow = wait, green = go, none = vehicle rule)",
                   st.c_str(), xw_sig_timeout_);
+    }
+    if (xw_vxw_enable_) {
+      const std::string vt = get_parameter("crosswalk.vision_xw.topic").as_string();
+      xw_vxw_sub_ = create_subscription<std_msgs::msg::String>(vt, 10, [this](std_msgs::msg::String::ConstSharedPtr m) {
+        const auto j = nlohmann::json::parse(m->data, nullptr, false);
+        if (j.is_discarded() || !j.is_object() || !j.contains("state") || !j["state"].is_string()) return;
+        const std::string st = j["state"].get<std::string>();
+        if (st != "none" && st != "seen" && st != "confirmed") return;
+        std::optional<xw::Pt> near;
+        if (j.contains("near") && j["near"].is_array() && j["near"].size() == 2 && j["near"][0].is_number() &&
+            j["near"][1].is_number()) {
+          near = xw::Pt{j["near"][0].get<double>(), j["near"][1].get<double>()};
+        }
+        if (st != "none" && !near) return;   // 위치 없는 '보임'은 쓸 수 없다
+        xw_vxw_state_ = st; xw_vxw_near_ = near; xw_vxw_rx_t_ = steadyNow();
+      });
+      RCLCPP_INFO(get_logger(), "[XW] vision crosswalk: topic=%s timeout=%.1f s (기록·대조만, 판정에 안 씀)", vt.c_str(),
+                  xw_vxw_timeout_);
     }
     if (ctx_.crosswalk.params().watch_vehicles) {
       const std::string rt = get_parameter("crosswalk.vehicle.cloud_topic").as_string();
@@ -841,6 +868,50 @@ private:
     return ctx_.crosswalk.countOccupancy(xw_pts_, self);
   }
 
+  // 영상 횡단보도 인식 결과를 지도 폴리곤과 대조한다. 판정에는 쓰지 않는다 — 상태 JSON 의 "vxw" 와 로그로만 남긴다.
+  //   st: "off" | "stale"(timeout 넘음·수신 없음) | "none" | "seen" | "confirmed"
+  //   d: 차량에서 영상이 본 가까운 끝까지 [m], diff: d − (지도 폴리곤 진입점까지 = dist_to_stop + stop_offset_m)
+  std::string visionCrosswalkNote()
+  {
+    if (!xw_vxw_enable_) return "";
+    const bool fresh = steadyNow() - xw_vxw_rx_t_ <= xw_vxw_timeout_;
+    const std::string st = fresh ? xw_vxw_state_ : "stale";
+    const auto& o = ctx_.crosswalk.output();
+    std::optional<double> d, diff;
+    if (fresh && xw_vxw_near_) {
+      try {
+        const auto tr = tf_buffer_->lookupTransform(xw_map_frame_, xw_base_frame_, tf2::TimePointZero);
+        d = std::hypot(xw_vxw_near_->x - tr.transform.translation.x, xw_vxw_near_->y - tr.transform.translation.y);
+      } catch (...) {
+      }
+    }
+    const bool approaching = o.state == CrosswalkMonitor::State::APPROACH;
+    if (approaching && d && o.dist_to_stop) diff = *d - (*o.dist_to_stop + ctx_.crosswalk.params().stop_offset_m);
+    if (approaching && st == "confirmed" && diff && xw_vxw_logged_ != o.poly_id) {
+      xw_vxw_logged_ = o.poly_id;
+      RCLCPP_INFO(get_logger(), "[XW] vision crosswalk confirmed: near edge %.1f m ahead, map polygon %s entry %.1f m, "
+                                "diff %+.1f m", *d, o.poly_id.c_str(), *d - *diff, *diff);
+    }
+    if (o.state == CrosswalkMonitor::State::STOPPED && xw_vxw_logged_ != o.poly_id && xw_vxw_warned_ != o.poly_id) {
+      xw_vxw_warned_ = o.poly_id;
+      RCLCPP_WARN(get_logger(), "[XW] vision never confirmed a crosswalk while approaching %s (vxw=%s) — 지도 폴리곤만으로 정지",
+                  o.poly_id.c_str(), st.c_str());
+    }
+    if (o.state == CrosswalkMonitor::State::NONE) {
+      xw_vxw_logged_.clear(); xw_vxw_warned_.clear();
+      if (st == "confirmed" && d && *d <= xw_vxw_range_) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                             "[XW] vision confirms a crosswalk %.1f m ahead but no map crosswalk polygon is tracked "
+                             "(기록만 — 정지하지 않는다)", *d);
+      }
+    }
+    char buf[96];
+    std::string js = ",\"vxw\":{\"st\":\"" + st + "\"";
+    if (d) { std::snprintf(buf, sizeof(buf), ",\"d\":%.2f", *d); js += buf; }
+    if (diff) { std::snprintf(buf, sizeof(buf), ",\"diff\":%.2f", *diff); js += buf; }
+    return js + "}";
+  }
+
   void publishCrosswalk()
   {
     for (const auto& l : ctx_.crosswalk_log) RCLCPP_INFO(get_logger(), "[XW] %s", l.c_str());
@@ -849,9 +920,11 @@ private:
       assist_pub_->publish(s);
       RCLCPP_ERROR(get_logger(), "[XW] assist requested: %s", s.data.c_str());
     }
+    const std::string vxw = visionCrosswalkNote();   // 대조 로그는 폴리곤이 없을 때도 낸다
     if (!ctx_.crosswalk.active() && ctx_.crosswalk_log.empty()) return;
     if (ctx_.crosswalk_log.empty() && xw_state_period_ > 0.0 && ctx_.now - xw_state_pub_t_ < xw_state_period_) return;
     std_msgs::msg::String m; m.data = ctx_.crosswalk.toJson();
+    if (!vxw.empty() && !m.data.empty() && m.data.back() == '}') m.data.insert(m.data.size() - 1, vxw);
     xw_state_pub_->publish(m);
     xw_state_pub_t_ = ctx_.now;
   }
@@ -1574,6 +1647,11 @@ private:
   int xw_sig_ = 0;
   double xw_sig_rx_t_ = -1e18;
   double xw_sig_timeout_ = 2.5;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr xw_vxw_sub_;
+  bool xw_vxw_enable_ = false;
+  double xw_vxw_timeout_ = 1.0, xw_vxw_range_ = 8.0, xw_vxw_rx_t_ = -1e18;
+  std::string xw_vxw_state_ = "none", xw_vxw_logged_, xw_vxw_warned_;
+  std::optional<xw::Pt> xw_vxw_near_;
   double xw_road_rx_t_ = -1e9;
   bool xw_road_dirty_ = false;
   double xw_speed_timeout_ = 0.5, hunter_speed_ = 0.0, hunter_speed_t_ = -1e9, odom_speed_ = 0.0, odom_speed_t_ = -1e9;

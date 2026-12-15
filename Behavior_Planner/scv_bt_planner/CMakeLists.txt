@@ -72,7 +72,7 @@ install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME}_bt
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 install(TARGETS bt_planner_node DESTINATION lib/${PROJECT_NAME})
 # 비전 판정 입력(YOLO DetectionArray + 라이다 → 보행자 MarkerArray). perception_interface 는 실행 시에만 필요(빌드 의존 아님)
-install(PROGRAMS scripts/xw_vision_fusion.py DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/xw_vision_fusion.py scripts/xw_crosswalk_vision.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY behavior_trees config launch DESTINATION share/${PROJECT_NAME})
 
