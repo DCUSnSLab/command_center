@@ -29,12 +29,18 @@
            비켜 놓고, 빈 곳이 없으면 현재 목표를 건너뛴다(최종 노드 제외). 항상 SUCCESS (2026-10-02) -->
       <AvoidHazardWaypoints clear_radius="0.75" max_shift="2.0" lookahead="3" min_dist="1.5" max_dist="6.5" allow_skip="true"/>
 
-      <!-- 구역 진입 규칙: 행동 선택과 무관하게 항상 평가 (회전 중이어도 횡단보도 진입 전 정지) -->
+      <!-- 구역 진입 규칙: 행동 선택과 무관하게 항상 평가 (회전 중이어도 횡단보도 진입 전 정지).
+           CrosswalkStop: semantic layer crosswalk 폴리곤 상태기(NONE→APPROACH→STOPPED→CROSSING, 2026-11-27).
+             폴리곤이 있으면 SUCCESS(이쪽이 맡음) — 정지선 앞 정지·보행자 확인·통과. STOPPED 동안 정체 에스컬레이션 정지.
+             폴리곤이 없거나 crosswalk.enable=false 면 FAILURE → 기존 zone 기반 PauseBeforeEntry(하위 호환·동등성). -->
       <ForceSuccess>
-        <Sequence name="ZoneEntryRules">
-          <ZoneIs zone="crosswalk"/>
-          <PauseBeforeEntry sec="2.0"/>
-        </Sequence>
+        <Fallback name="CrosswalkRules">
+          <CrosswalkStop/>
+          <Sequence name="ZoneEntryRules">
+            <ZoneIs zone="crosswalk"/>
+            <PauseBeforeEntry sec="2.0"/>
+          </Sequence>
+        </Fallback>
       </ForceSuccess>
 
       <!-- 정체 에스컬레이션: 자식이 고른 행동 위에 WAIT/CREEP/ASSIST 를 얹는다 -->
@@ -43,6 +49,7 @@
           <Sequence><NeedsReverse/>                          <Drive profile="reverse"/></Sequence>
           <Sequence><IsTurn dir="left"  min_deg="35" window_m="6"/> <Drive profile="turn_left"/></Sequence>
           <Sequence><IsTurn dir="right" min_deg="35" window_m="6"/> <Drive profile="turn_right"/></Sequence>
+          <Sequence><CrosswalkActive/>           <Drive profile="crosswalk"/></Sequence>
           <Sequence><ZoneIs zone="crosswalk"/>   <Drive profile="crosswalk"/></Sequence>
           <Sequence><ZoneIs zone="shared_road"/> <Drive profile="shared_road"/></Sequence>
           <Sequence><ZoneIs zone="gps_denied"/>  <Drive profile="gps_denied"/></Sequence>

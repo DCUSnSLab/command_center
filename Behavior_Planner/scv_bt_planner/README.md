@@ -14,6 +14,7 @@ SCV 행동 플래너의 BehaviorTree.CPP(v4) 신축본. `simple_behavior_planner
 | `src/blocked_wait_monitor.cpp` | NORMAL→BLOCKED_WAIT→CREEP→ASSIST (원본 이식) |
 | `src/zone_table.cpp` | graph.json `Node.Zone` 조회 (없으면 sidewalk) |
 | `src/profiles.cpp` | smppi baseline × node 프로필 × 오버레이 → MPPIParams |
+| `src/crosswalk_monitor.cpp` | 횡단보도 상태기(NONE→APPROACH→STOPPED→CROSSING) + 폴리곤·경로 기하. ROS 무의존 |
 | `src/bt_nodes.cpp` | 조건/액션/데코레이터 + Context |
 | `src/bt_planner_node.cpp` | ROS 노드 (콜백 이식, 틱 루프, 발행) |
 
@@ -26,7 +27,84 @@ SCV 행동 플래너의 BehaviorTree.CPP(v4) 신축본. `simple_behavior_planner
 ## 지도 확장
 
 graph.json Node 에 `"Zone": "sidewalk"|"road"|"crosswalk"|"shared_road"|"gps_denied"` 를 넣는다.
-없으면 sidewalk → simple BP 와 같은 결정(동등성 모드). `map_file_path` 로 파일을 준다.
+없으면 sidewalk → simple BP 와 같은 결정(동등성 모드).
+
+전달 경로는 토픽이다: map_provider 가 `MapNode.zone` 으로 발행 → path_planner 가 경로 노드에 복사 →
+`PlannedPath.path_data.nodes[].zone` 을 이 노드가 읽는다(`map_interfaces` 의 `zone` 필드, SCV_MapManager
+`feature/mapnode-zone_park` 이후). 챔버의 `sequential_global_planner` 도 같은 필드를 채운다. 모르는 값은 경고 후 sidewalk.
+`map_file_path`(graph.json 직접 읽기)는 하위 호환용 — 경로 노드에 zone 이 없을 때만 참조한다.
+
+## 횡단보도 (semantic crosswalk 폴리곤, 2026-11-27)
+
+SCV_MapManager semantic layer(`/map_provider_node/semantic`, `map_interfaces/SemanticLayer`, transient_local)의
+`class_name=="crosswalk"` 폴리곤이 있으면 `CrosswalkStop` 노드가 횡단보도 상태기를 돈다. 폴리곤이 없거나
+`crosswalk.enable=false` 면 FAILURE → 기존 zone 기반 `PauseBeforeEntry`(경로 노드 zone=="crosswalk", 2 s) 그대로 — 동등성.
+
+```
+NONE ──(경로상 정지선까지 ≤ slow_dist_m 6)──▶ APPROACH  overlay crosswalk + speed ≤ approach_speed 0.5
+APPROACH ──(정지선까지 ≤ stop_tolerance_m 0.3 또는 지나침)──▶ STOPPED  정지 유지(hold)
+STOPPED ──(정지 ≥ min_stop_s 2 AND 점유·검출 '비어 있음' clear_hold_s 1.5 연속)──▶ CROSSING  speed ≤ cross_speed 0.5
+STOPPED ──(wait_timeout_s 30 초과)──▶ 계속 정지 + /blocked_assist_request 1회, 이후 assist_repeat_s 15 마다. CREEP 없음
+CROSSING ──(폴리곤을 벗어나 exit_margin_m 1 지남)──▶ NONE  (같은 폴리곤 재트리거 금지, 새 path_id 에서 리셋)
+```
+
+- **정지선**: 차량에서 `lookahead_m`(15) 안, 경로 polyline(직전 노드→목표→이후, UTM−datum)이 폴리곤에 처음 들어가는 점에서
+  경로를 따라 `stop_offset_m`(1.0) 뒤. 차량이 이미 폴리곤 안이면 새로 세우지 않는다.
+- **정지 방법**: `/pause_command`(`pause_sec` 0.6 s)를 `pause_refresh_s` 0.2 s 마다 재발행해 smppi 의 pause(0 명령)를
+  이어 붙인다 — 기존 zone pause·hazard hold 와 같은 경로라 제어기·실차 계약 변경 없음. BT 가 죽으면 0.6 s 안에 풀린다.
+  `/emergency_stop` 은 안전 가드 전용이라 쓰지 않고, MPPIParams 속도 0 은 `Profiles::validate` 가 거부한다.
+  STOPPED 동안 `Context::crosswalk_hold` 가 `shouldBeMoving()` 을 거짓으로 만들어 정체 에스컬레이션(WAIT/CREEP/ASSIST)이 돌지 않는다.
+- **정지 시간**: `min_stop_s` 는 차량이 실제로 멈춘 시점(|v| < `stopped_speed_eps` 0.05 m/s)부터 센다. 속도는
+  `/hunter_status.linear_velocity`(바퀴 실측) 우선, 없으면 위치 토픽 Odometry twist, 둘 다 `speed_timeout_s`(0.5 s) 넘게
+  안 오면 정지 명령 시점부터(폴백, 로그 `[XW] vehicle speed source: none …`). JSON `stopped_s`=명령부터, `still_s`=물리 정지부터.
+- **점유(기본)**: 폴리곤을 `occupancy_margin_m`(0.5) 키운 영역 안 장애물 수 ≥ `occupancy_min_points`(3) 이면 점유.
+  `occupancy_source`: `pointcloud`(기본, 원시 라이다 `/velodyne_points` — 0.5 m 칸 주변 3x3 최저점을 국소 지면으로 잡고
+  그 위 `cloud_min_height_m` 0.3 ~ `cloud_max_height_m` 2.2 m 점만 센다: 연석·지면 잡음 제외, 보행자 포함)
+  | `costmap`(`/costmap` 셀 ≥ `occupancy_cost_min` 100 — 연석도 장애물로 세서 11-27 시뮬에서 출발 불가) | `none`. 입력이 `occupancy_timeout_s`(1 s) 보다 오래되면
+  '미상' = 비어 있지 않음(출발 안 함, 30 s 뒤 assist). 차량 중심 `self_radius_m`(0.8) 안은 무시.
+  격자 밖·미지 셀을 '비어 있음'으로 세지 않도록, costmap 이 watch 영역(폴리곤+margin)을 `occupancy_min_coverage`(0.9) 미만 덮거나
+  pointcloud 에서 watch 최원점이 센서로부터 `cloud_max_range_m`(20) 밖이면 역시 미상. 사유는 JSON `occ_unknown`
+  (예 `"coverage 0.62"`, `"range 23.4>20.0"`, `"stale 1.4s"`, 알면 null) 과 assist 문구 `occ=unknown: …` 에 남는다.
+- **검출(보강)**: `/pcdet/detections`(jay_tracker MarkerArray) 의 TEXT Marker `"<ClassName> <track_id>"` 중
+  `detection_classes`(Pedestrian, Cyclist, 대소문자 무시)를 TF 로 map 변환, 폴리곤 + `approach_margin_m`(2.0) 안이면
+  '접근 중 보행자'. `detection_timeout_s`(0.5) 보다 오래된 메시지는 무시. `use_detections:=false` 로 끈다.
+- **비전(주 판정, 11-28)**: `scripts/xw_vision_fusion.py` 가 YOLO 사람 박스(`ultralytics_ros2` → `/yolo/detections`,
+  `perception_interface/DetectionArray`)에 원시 라이다 점을 투영해 박스 안 가장 가까운 점 덩어리로 거리를 잡고(점이 모자라면
+  박스 아래 화소 광선 ∩ 지면 평면), 같은 TEXT Marker 형식으로 `/xw/vision/detections` 에 낸다(검출 메시지마다, 빈 배열 포함).
+  BT 는 이 토픽이 `vision.timeout_s`(0.5) 안에 오면 카메라 시야 부채꼴(`vision.frame` camera_link 기준 `fov_deg` 80°,
+  `min_range_m` 0.5 ~ `max_range_m` 15) **안의 라이다 점유는 세지 않고** 비전 검출에 맡긴다. 부채꼴 밖·비전 끊김이면 라이다 점유가
+  그대로 백업한다(로그 `[XW] vision ok|stale`, JSON `vision`). 비전 검출은 pcdet 와 함께 `approach_margin_m` 판정에 들어간다.
+  `vision.suppress_lidar_in_fov:=false` 면 보강만, `vision.enable:=false` 면 11-27 동작. 외부 파라미터는 TF(URDF 공칭값)다.
+  융합 노드 파라미터 중 둘은 07-14 주간 bag 검증(`test/tools/vision_bag/`, 사람 박스 76/364개)에서 나왔다.
+  `person_max_height_m`(2.1)·`size_gate_margin`(1.3): 박스 높이로 본 깊이 상한보다 먼 점을 버려, 가는 박스 틈으로 보이는 뒤 배경을
+  사람으로 잡지 않게 한다. 상한만 쓰므로 가까운 쪽으로만 틀리고, 박스가 영상 위·아래에 닿으면 게이트를 끈다.
+  카메라 장착 후보정(11-30): `extrinsic_pitch_deg`·`extrinsic_yaw_deg`(광학 x·y 축 회전, 음수 pitch = 점이 아래로,
+  양수 yaw = 점이 오른쪽으로)와 `camera_flipped_180`(거꾸로 장착 + 영상 180° 회전: 컬러 센서 오프셋 반전, 주점 W-1-cx·H-1-cy,
+  `camera_link_frame`)이 있다. 기본값은 모두 0·끔이다.
+  값은 bag 마다 `test/tools/vision_bag/depth_calib.py` 로 구한다. RealSense 깊이 영상과 라이다를 정합하는 방식이라
+  사람이나 조명이 없어도 된다. 결과는 각 bag 폴더의 `CALIB_NOTES.md` 에 있다.
+  | bag | camera_link TF | pitch | yaw |
+  |---|---|---|---|
+  | 06-30 야간 | 회전 0 | -1.2° | +2.9° |
+  | 07-14 주간 | 회전 0 | -0.8° | +1.6° |
+  | 07-31 두 개 | pitch 21.5° 아래 | -0.4° | -0.5 / -0.3° |
+  | 10-21~10-29 (mcap 4개) | 09-14 ICP, pitch 10.75° 아래 | -4.9 ~ -5.4° | +1.0 ~ +3.1° |
+  | 11-06~12-02 (mcap 6개) | 09-14 ICP, pitch 10.75° 아래 | -9.9 ~ -11.1° | +2.8 ~ +4.0° |
+  현재 차량용 값은 `config/xw_vision_fusion_scv.yaml`(pitch -10.6·yaw +3.4, 12-03, URDF 수정 전 임시)에 있다.
+  점군은 검출 영상 stamp 에 가장 가까운 것을 쓴다(`cloud_buffer_s` 1.0, `cloud_max_age_s` 0.3 = 허용 |Δstamp|). bag 재생 시험은
+  `test/tools/vision_bag/yolo_det_pub.py`(ultralytics_ros2 대용 YOLO 발행기) + `replay_check.py`(융합 출력 기록·요약).
+  - 모든 bag 의 영상이 정립 장착 모양이다(깊이 무효 띠가 왼쪽, 지면이 아래). 그래서 flip 은 끈다.
+  - 9월 이후 10개는 TF 가 같은데 실제 pitch 가 10-29 와 11-06 사이에 약 5.5° 바뀌었다(장착 변경 추정).
+    현재 구성(11-06 이후)은 pitch 약 -10.6°, yaw 약 +3.4° 이다. 차량에서는 TF 자체를 고치는 편이 낫다.
+  - 07-14 컬러 사람 박스 검증: 공칭 0.71 → 이 보정 0.92. 같은 값에 flip 을 켜면 0.70 으로 떨어진다.
+  - 컬러 사람 박스 지표는 거리만 보므로 flip 을 가르지 못한다(가설마다 pitch 를 다시 맞추면 bag 마다 우열이 바뀐다).
+  - 11월 이후 bag 은 mcap·압축 영상이다. `bag_extract.py --image …/color/image_raw/compressed
+    --depth …/depth/image_rect_raw/compressedDepth` 로 읽고, `depth_calib.py --span 3 --center <pitch> <yaw>` 로 범위를 옮겨 구한다.
+- **차량 자세**: TF `map`→`base_link`(위치 토픽이 odom 프레임 `/odom` 이어도 맞게). TF 가 없으면 위치 토픽이 map 프레임일 때만 그것.
+- **출력**: `/bt/crosswalk_state`(std_msgs/String JSON, 모드 무관, 폴리곤이 있을 때 10 Hz + 전이 즉시)
+  `{"state","poly_id","dist_to_stop","occ_points","occ_unknown","vision","peds":["Pedestrian 7",…],"stopped_s","still_s"}`. 전이마다 노드 로그 `[XW] A -> B poly=… : 사유`.
+  pause·assist 는 shadow 면 `/bt/` 접두(기존 규칙).
+- 파라미터는 전부 `config/bt_planner_params.yaml` 의 `crosswalk.*`.
 
 ## 빌드·시험
 
@@ -38,6 +116,16 @@ graph.json Node 에 `"Zone": "sidewalk"|"road"|"crosswalk"|"shared_road"|"gps_de
 colcon build --packages-up-to scv_bt_planner --cmake-args -DBTCPP_EXAMPLES=OFF -DBTCPP_BUILD_TOOLS=OFF
 colcon test --packages-select scv_bt_planner && colcon test-result --verbose
 ```
+
+gtest 는 ROS 없이 돈다: `test_path_manager`(합류 규칙 동등성) · `test_blocked_wait_monitor` · `test_zone_and_profiles` ·
+`test_hazard_waypoints` · `test_crosswalk_monitor`(횡단보도 기하·상태 전이, 시나리오 X0~X3 단위 흉내) · `test_behavior_tree`(실제 `scv_behavior.xml` 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로
+확인, 마지막 케이스가 틱 비용 `[BENCH] tick avg … us, heap allocs/tick …` 를 찍는다 — 2026-10-17 x86 Release 기준 약 2 µs·0 회).
+`bt_nodes.cpp` 는 `scv_bt_planner_bt` 라이브러리로 분리돼 노드와 이 시험이 같은 코드를 링크한다.
+
+### 틱 비용
+- 노드 안의 파생값(`zone()`·`turnDegAtTarget()`)은 목표 노드별 틱 캐시에서 읽고, XML 리터럴 포트는 첫 틱에 한 번만 파싱한다
+  (`readPortOnce`). 틱마다 바뀌는 값은 포트가 아니라 `Context` 로 넘길 것.
+- 노드 로그 `[TICK] n ticks / s: avg, max, >period` (`tick_stats_sec`, 기본 60 s, 0 = 끔). 한 틱이 주기(1/`tick_hz`)를 넘기면 즉시 경고.
 
 ## 미이식 / 보류
 

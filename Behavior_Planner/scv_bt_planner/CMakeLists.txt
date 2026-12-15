@@ -14,6 +14,8 @@ find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
@@ -47,6 +49,7 @@ add_library(${PROJECT_NAME}_core
   src/blocked_wait_monitor.cpp
   src/zone_table.cpp
   src/profiles.cpp
+  src/crosswalk_monitor.cpp
 )
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -54,19 +57,22 @@ target_include_directories(${PROJECT_NAME}_core PUBLIC
 target_link_libraries(${PROJECT_NAME}_core PUBLIC
   nlohmann_json::nlohmann_json yaml-cpp)
 
-# ---- BT 노드 + ROS 노드 ---------------------------------------------------
-add_executable(bt_planner_node
-  src/bt_nodes.cpp
-  src/bt_planner_node.cpp
-)
-target_link_libraries(bt_planner_node ${PROJECT_NAME}_core behaviortree_cpp::behaviortree_cpp)
+# ---- BT 노드(Context·조건·액션·데코레이터) — ROS 무의존, 트리 수준 시험 대상 ----------------
+add_library(${PROJECT_NAME}_bt src/bt_nodes.cpp)
+target_link_libraries(${PROJECT_NAME}_bt PUBLIC ${PROJECT_NAME}_core behaviortree_cpp::behaviortree_cpp)
+
+# ---- ROS 노드 ---------------------------------------------------------------
+add_executable(bt_planner_node src/bt_planner_node.cpp)
+target_link_libraries(bt_planner_node ${PROJECT_NAME}_bt)
 ament_target_dependencies(bt_planner_node
-  rclcpp std_msgs geometry_msgs nav_msgs tf2 tf2_ros tf2_geometry_msgs
+  rclcpp std_msgs geometry_msgs nav_msgs sensor_msgs visualization_msgs tf2 tf2_ros tf2_geometry_msgs
   command_center_interfaces map_interfaces hunter_msgs ament_index_cpp)
 
-install(TARGETS ${PROJECT_NAME}_core
+install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME}_bt
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 install(TARGETS bt_planner_node DESTINATION lib/${PROJECT_NAME})
+# 비전 판정 입력(YOLO DetectionArray + 라이다 → 보행자 MarkerArray). perception_interface 는 실행 시에만 필요(빌드 의존 아님)
+install(PROGRAMS scripts/xw_vision_fusion.py scripts/xw_crosswalk_vision.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY behavior_trees config launch DESTINATION share/${PROJECT_NAME})
 
@@ -81,8 +87,17 @@ if(BUILD_TESTING)
   target_link_libraries(test_zone_and_profiles ${PROJECT_NAME}_core)
   ament_add_gtest(test_hazard_waypoints test/test_hazard_waypoints.cpp)
   target_link_libraries(test_hazard_waypoints ${PROJECT_NAME}_core)
+  # 횡단보도 상태기(기하·상태 전이·X0~X3 단위 흉내)
+  ament_add_gtest(test_crosswalk_monitor test/test_crosswalk_monitor.cpp)
+  target_link_libraries(test_crosswalk_monitor ${PROJECT_NAME}_core)
   target_compile_definitions(test_zone_and_profiles PRIVATE
     TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
+  # 트리 수준(실제 XML) 결정 시험 + 틱 비용 벤치마크
+  ament_add_gtest(test_behavior_tree test/test_behavior_tree.cpp)
+  target_link_libraries(test_behavior_tree ${PROJECT_NAME}_bt)
+  target_compile_definitions(test_behavior_tree PRIVATE
+    TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/data"
+    BT_TREE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/behavior_trees")
 endif()
 
 ament_export_include_directories(include)
