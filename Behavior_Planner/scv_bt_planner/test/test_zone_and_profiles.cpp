@@ -52,38 +52,23 @@ TEST(Profiles, BaselineFromSmppiYaml)
   EXPECT_EQ(p.baseline().count("xy_goal_tolerance"), 0u) << "원본과 같이 파일 경로에서는 뽑지 않는다";
 }
 
-TEST(Profiles, NodeProfileParityWithSimpleBp)
+TEST(Profiles, BaseIgnoresNodeType)
 {
   Profiles p;
   std::string err;
   ASSERT_TRUE(p.loadProfiles(PKG + "/config/behavior_profiles.yaml", &err)) << err;
   ASSERT_TRUE(p.loadBaseline(DATA + "/smppi_baseline_test.yaml", &err)) << err;
-  EXPECT_EQ(p.nodeProfileCount(), 11u);
-
   std::string desc; int code = 0;
-  // type 1: baseline 그대로
-  auto t1 = p.compute(1, "", &desc, &code);
-  EXPECT_DOUBLE_EQ(t1.at("max_linear_velocity"), 1.0);
+  // 기본 프로필: baseline 그대로. 그래프 노드 유형별 프로필은 없다.
+  auto b = p.compute("", &desc, &code);
+  EXPECT_DOUBLE_EQ(b.at("max_linear_velocity"), 1.0);
+  EXPECT_DOUBLE_EQ(b.at("min_linear_velocity"), p.baseline().at("min_linear_velocity"));
+  EXPECT_EQ(b.count("respect_reverse_heading"), 0u) << "후진 프로필 없음";
   EXPECT_EQ(code, 1);
-  EXPECT_EQ(desc, "Normal forward movement");
-  // type 2 후진: goal_weight ×1.7, lookahead ×0.6, override max 0 / min -1 / reverse true
-  auto t2 = p.compute(2, "", &desc, &code);
-  EXPECT_DOUBLE_EQ(t2.at("goal_weight"), 51.0);
-  EXPECT_DOUBLE_EQ(t2.at("lookahead_base_distance"), 6.0);
-  EXPECT_DOUBLE_EQ(t2.at("max_linear_velocity"), 0.0);
-  EXPECT_DOUBLE_EQ(t2.at("min_linear_velocity"), -1.0);
-  EXPECT_DOUBLE_EQ(t2.at("respect_reverse_heading"), 1.0);
-  EXPECT_EQ(t2.count("xy_goal_tolerance"), 0u) << "baseline 에 없는 키의 multiplier 는 무시";
-  // type 3 정밀 전진: max_v ×0.66, goal_reached_threshold ×0.5
-  auto t3 = p.compute(3, "");
-  EXPECT_NEAR(t3.at("max_linear_velocity"), 0.66, 1e-9);
-  EXPECT_DOUBLE_EQ(t3.at("goal_reached_threshold"), 1.5);
-  // 미지 유형 → 1
-  auto t99 = p.compute(99, "", &desc, &code);
-  EXPECT_DOUBLE_EQ(t99.at("max_linear_velocity"), 1.0);
-  EXPECT_EQ(code, 1);
-  EXPECT_TRUE(Profiles::validate(t1));
-  EXPECT_TRUE(Profiles::validate(t2));
+  EXPECT_EQ(desc, "Path following");
+  EXPECT_TRUE(Profiles::validate(b));
+  EXPECT_EQ(p.overlay("reverse"), nullptr);
+  EXPECT_EQ(p.overlay("turn_left"), nullptr);
 }
 
 TEST(Profiles, OverlayLayersOnTop)
@@ -92,21 +77,19 @@ TEST(Profiles, OverlayLayersOnTop)
   ASSERT_TRUE(p.loadProfiles(PKG + "/config/behavior_profiles.yaml"));
   ASSERT_TRUE(p.loadBaseline(DATA + "/smppi_baseline_test.yaml"));
   std::string desc; int code = 0;
-  // sidewalk 오버레이 = 무변경 (동등성 기준)
-  auto s = p.compute(1, "sidewalk", &desc, &code);
+  auto s = p.compute("sidewalk", &desc, &code);
   EXPECT_DOUBLE_EQ(s.at("max_linear_velocity"), 1.0);
   EXPECT_EQ(code, 20);
-  // 정밀 전진 + 좌회전: 0.66 × 0.6
-  auto tl = p.compute(3, "turn_left", &desc, &code);
-  EXPECT_NEAR(tl.at("max_linear_velocity"), 0.66 * 0.6, 1e-9);
-  EXPECT_EQ(code, 25);
-  EXPECT_NE(desc.find("Turn left"), std::string::npos);
+  auto cw = p.compute("crosswalk", &desc, &code);
+  EXPECT_DOUBLE_EQ(cw.at("max_linear_velocity"), 0.8);
+  EXPECT_EQ(code, 22);
+  EXPECT_NE(desc.find("crosswalk"), std::string::npos);
   // 보행자 혼재: obstacle_weight ×1.5
-  auto sh = p.compute(1, "shared_road");
+  auto sh = p.compute("shared_road");
   EXPECT_DOUBLE_EQ(sh.at("obstacle_weight"), 150.0);
   EXPECT_DOUBLE_EQ(sh.at("max_linear_velocity"), 0.5);
   // 미지 오버레이 → 무시
-  auto un = p.compute(1, "moon", &desc, &code);
+  auto un = p.compute("moon", &desc, &code);
   EXPECT_DOUBLE_EQ(un.at("max_linear_velocity"), 1.0);
   EXPECT_EQ(code, 1);
 }

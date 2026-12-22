@@ -71,7 +71,7 @@ public:
     timer_ = create_wall_timer(std::chrono::duration<double>(tick_period_), [this] { onTick(); });
     RCLCPP_INFO(get_logger(), "[BT] mode=%s prefix='%s' tree=%s zones=%zu/%zu profiles=%zu+%zu",
                 mode_.c_str(), prefix_.c_str(), tree_file_.c_str(), zones_.size(), zones_.nodeCount(),
-                profiles_.nodeProfileCount(), profiles_.overlayCount());
+                size_t{1}, profiles_.overlayCount());
   }
 
 private:
@@ -91,7 +91,6 @@ private:
     declare_parameter("target_waypoints_topic", "/target_waypoints");
     declare_parameter("mppi_params_topic", "/mppi_update_params");   // smppi params_update_sub 와 동일
     declare_parameter("emergency_stop_topic", "/emergency_stop");
-    declare_parameter("stop_flag_topic", "/stop_flag");
     declare_parameter("pause_command_topic", "/pause_command");
     declare_parameter("behavior_status_topic", "/behavior_status");
     declare_parameter("assist_request_topic", "/blocked_assist_request");
@@ -108,18 +107,6 @@ private:
     declare_parameter("join_check_approach", true);
     declare_parameter("join_clear_half_width_m", 0.45);
     declare_parameter("join_clear_lethal", 90);
-    // 위험 지대 경유점 재배치(AvoidHazardWaypoints 노드가 쓴다). 코스트맵 값 >= hazard.lethal 을 위험으로 본다.
-    // 50 = SMPPI obstacle_cost_threshold 0.5 와 같은 기준. 구덩이는 코스트맵에서 100 이 되지 않는다 —
-    // 가까운 가장자리만 ~61 이고 내부는 0(10/02 챔버 실측, 라이다가 구덩이 안을 못 본다).
-    // 기본 비활성(opt-in): 챔버 국소 코스트맵에 위험물 없는 경로 노드 주변에도 지속적인 위험 셀이 있어
-    // 정상 노드를 건너뛴다(10/02 scen10-11: H00~H03). 인지·코스트맵 쪽 표현이 정리되기 전에는 시나리오 시험에서만 켠다.
-    declare_parameter("hazard.enable", false);
-    declare_parameter("hazard.lethal", 50);
-    // 위험 셀 뒤쪽(진행 방향) 그림자 길이. 구덩이는 가까운 가장자리만 보이고 안쪽은 라이다 그림자라 코스트 0 —
-    // 보이는 가장자리 뒤 이 길이까지 위험으로 본다(10/02 scen6: 그림자 없이 1.0 m 비켜 놓은 경유점이 구덩이를 스쳐 추락).
-    declare_parameter("hazard.shadow_m", 1.2);
-    declare_parameter("hazard.reach_m", 0.6);   // 재배치 경유점이 목표일 때 도달 임계 [m]
-    declare_parameter("hazard.slow_v", 0.5);    // 위험물 감지 중 최고 속도 [m/s]
     declare_parameter("join_pass_radius_m", 2.0);
     declare_parameter("realign_on_engage", true);
     declare_parameter("realign_manual_move_m", 2.0);
@@ -132,9 +119,13 @@ private:
     declare_parameter("blocked.near_goal_hold_off", 0.8);
     declare_parameter("probe.enabled", false);
     declare_parameter("probe.max_dist_m", 2.0);
-    declare_parameter("turn.min_deg", 35.0);
-    declare_parameter("turn.window_m", 6.0);
-    declare_parameter("reverse.allow_behind_goal", false);
+    // 차량 자가 진단 (SelfDiagnosis): /hunter_status 의 error_code·driver_state·배터리 전압·수신 끊김
+    declare_parameter("self_diag.enable", true);
+    declare_parameter("self_diag.require_status", false);
+    declare_parameter("self_diag.timeout_s", 1.0);
+    declare_parameter("self_diag.fault_mask", 0x03F9);
+    declare_parameter("self_diag.driver_fault_mask", 0x3E);
+    declare_parameter("self_diag.min_battery_v", 0.0);
     declare_parameter("groot2_port", 0);
     // 틱 비용 통계([TICK] 로그) 주기 [s]. 0 = 끔. 한 틱이 주기(1/tick_hz)를 넘기면 주기와 무관하게 경고.
     declare_parameter("tick_stats_sec", 60.0);
@@ -149,7 +140,16 @@ private:
     waypoint_mode_ = get_parameter("waypoint_mode").as_string();
     ctx_.pause_trigger_distance = get_parameter("pause_trigger_distance").as_double();
     ctx_.near_goal_hold_off = get_parameter("blocked.near_goal_hold_off").as_double();
-    ctx_.allow_behind_reverse = get_parameter("reverse.allow_behind_goal").as_bool();
+    {
+      SelfDiagnosis::Params sp;
+      sp.enable = get_parameter("self_diag.enable").as_bool();
+      sp.require_status = get_parameter("self_diag.require_status").as_bool();
+      sp.timeout_s = get_parameter("self_diag.timeout_s").as_double();
+      sp.fault_mask = static_cast<int>(get_parameter("self_diag.fault_mask").as_int());
+      sp.driver_fault_mask = static_cast<int>(get_parameter("self_diag.driver_fault_mask").as_int());
+      sp.min_battery_v = get_parameter("self_diag.min_battery_v").as_double();
+      ctx_.self_diag.setParams(sp);
+    }
     BlockedWaitMonitor::Params bp;
     bp.blocked_detect_sec = get_parameter("blocked.detect_sec").as_double();
     bp.progress_eps = get_parameter("blocked.progress_eps").as_double();
@@ -170,17 +170,6 @@ private:
     join_check_approach_ = get_parameter("join_check_approach").as_bool();
     join_clear_half_w_ = get_parameter("join_clear_half_width_m").as_double();
     join_clear_lethal_ = get_parameter("join_clear_lethal").as_int();
-    hazard_enable_ = get_parameter("hazard.enable").as_bool();
-    hazard_lethal_ = get_parameter("hazard.lethal").as_int();
-    if (hazard_enable_) {
-      hazard_shadow_m_ = get_parameter("hazard.shadow_m").as_double();
-      hazard_reach_m_ = get_parameter("hazard.reach_m").as_double();
-      hazard_slow_v_ = get_parameter("hazard.slow_v").as_double();
-      ctx_.hazard_blocked = [this](double ux, double uy) { return shadowBlocked(ux, uy); };
-      ctx_.hazard_segment_clear = [this](double x0, double y0, double x1, double y1) {
-        return snapSegmentClear(x0, y0, x1, y1);
-      };
-    }
     join_pass_radius_ = get_parameter("join_pass_radius_m").as_double();
     realign_on_engage_ = get_parameter("realign_on_engage").as_bool();
     realign_move_m_ = get_parameter("realign_manual_move_m").as_double();
@@ -448,9 +437,6 @@ private:
     goal_sub_ = create_subscription<cci::ControllerGoalStatus>(
       get_parameter("goal_status_topic").as_string(), 10,
       [this](cci::ControllerGoalStatus::ConstSharedPtr m) { onGoalStatus(*m); });
-    stop_sub_ = create_subscription<std_msgs::msg::Bool>(
-      get_parameter("stop_flag_topic").as_string(), 10,
-      [this](std_msgs::msg::Bool::ConstSharedPtr m) { ctx_.stop_flag = m->data; });
     datum_sub_ = create_subscription<map_interfaces::msg::UtmLayer>(
       get_parameter("datum_topic").as_string(), rclcpp::QoS(1).transient_local().reliable(),
       [this](map_interfaces::msg::UtmLayer::ConstSharedPtr m) {
@@ -460,7 +446,7 @@ private:
     hunter_sub_ = create_subscription<hunter_msgs::msg::HunterStatus>(
       get_parameter("hunter_status_topic").as_string(), 10,
       [this](hunter_msgs::msg::HunterStatus::ConstSharedPtr m) { onHunterStatus(*m); });
-    if (join_check_approach_ || hazard_enable_) {
+    if (join_check_approach_) {
       costmap_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
         get_parameter("join_costmap_topic").as_string(), 1,
         [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr m) { costmap_ = m; });
@@ -977,7 +963,6 @@ private:
     const std::optional<Pose2D> prev = ctx_.pose;
     const double t = rclcpp::Time(m.header.stamp).seconds();
     ctx_.pose = p;
-    if (origin_e_) ctx_.pose_utm = std::make_pair(p.x + *origin_e_, p.y + *origin_n_);
 
     if (ctx_.path.hasPath()) {
       // 통과 이력은 노드 좌표(절대 UTM)와 같은 프레임이어야 한다 → map 좌표를 UTM 으로 올린다
@@ -1023,7 +1008,6 @@ private:
       if (t) ctx_.path.markGoalCompleted(t->id);
       if (!ctx_.path.advanceToNextNode()) break;
     }
-    pause_signal_sent_ = false;
     ctx_.waypoints_published = false;
     ctx_.goal_distance.reset();
     RCLCPP_WARN(get_logger(), "[shadow] target resync %s -> %s (현행 플래너 목표가 앞섬, %d 노드 건너뜀)",
@@ -1044,67 +1028,6 @@ private:
     RCLCPP_INFO(get_logger(), "start node unspecified -> join idx %d (%s) by %s%s", idx,
                 n ? n->id.c_str() : "?", join_nearest_ ? "nearest" : "min(approach+remaining)",
                 clear ? "+approach_clear" : "");
-    return true;
-  }
-
-  // 틱마다 한 번 코스트맵·TF(map→grid) 스냅샷 — 위험 경유점 재배치가 점/직선 질의를 수백 번 하므로 TF 를 매번 찾지 않는다.
-  void takeGridSnap()
-  {
-    snap_ok_ = false;
-    snap_grid_ = costmap_;
-    if (!snap_grid_ || !origin_e_) return;
-    try {
-      const auto tr = tf_buffer_->lookupTransform(snap_grid_->header.frame_id, "map", tf2::TimePointZero);
-      snap_tx_ = tr.transform.translation.x; snap_ty_ = tr.transform.translation.y;
-      const double th = yawOf(tr.transform.rotation);
-      snap_c_ = std::cos(th); snap_s_ = std::sin(th);
-      snap_ok_ = true;
-    } catch (...) {
-    }
-  }
-
-  // 절대 UTM 점의 코스트(0-100). 스냅샷 없음·격자 밖·미지는 0(통행 가능, fail-open).
-  int snapCost(double ux, double uy) const
-  {
-    if (!snap_ok_) return 0;
-    const double mx = ux - *origin_e_, my = uy - *origin_n_;
-    const double gx = snap_c_ * mx - snap_s_ * my + snap_tx_, gy = snap_s_ * mx + snap_c_ * my + snap_ty_;
-    const auto& info = snap_grid_->info;
-    const int col = static_cast<int>(std::floor((gx - info.origin.position.x) / info.resolution));
-    const int row = static_cast<int>(std::floor((gy - info.origin.position.y) / info.resolution));
-    if (col < 0 || row < 0 || col >= static_cast<int>(info.width) || row >= static_cast<int>(info.height)) return 0;
-    const int v = snap_grid_->data[row * info.width + col];
-    return v < 0 ? 0 : v;
-  }
-
-  // 점 (ux,uy) 가 위험 셀이거나, 진행 방향(차량 yaw) 뒤쪽 shadow_m 안에 위험 셀이 있으면(= 그 셀의 그림자 안) 위험.
-  bool shadowBlocked(double ux, double uy) const
-  {
-    if (snapCost(ux, uy) >= hazard_lethal_) return true;
-    if (hazard_shadow_m_ <= 0.0 || !ctx_.pose) return false;
-    const double cx = std::cos(ctx_.pose->yaw), cy = std::sin(ctx_.pose->yaw);
-    const double step = snap_ok_ ? std::max<double>(snap_grid_->info.resolution, 0.1) : 0.1;
-    for (double s = step; s <= hazard_shadow_m_ + 1e-9; s += step) {
-      if (snapCost(ux - s * cx, uy - s * cy) >= hazard_lethal_) return true;
-    }
-    return false;
-  }
-
-  bool snapSegmentClear(double x0, double y0, double x1, double y1) const
-  {
-    if (!snap_ok_) return true;
-    const double d = std::hypot(x1 - x0, y1 - y0);
-    if (d <= 1e-6) return true;
-    const double nx = -(y1 - y0) / d, ny = (x1 - x0) / d;
-    const double step = std::max<double>(snap_grid_->info.resolution, 0.05);
-    const int steps = std::max(2, static_cast<int>(d / step));
-    for (int k = 0; k <= steps; ++k) {
-      const double t = static_cast<double>(k) / steps;
-      const double bx = x0 + (x1 - x0) * t, by = y0 + (y1 - y0) * t;
-      for (double off : {-join_clear_half_w_, 0.0, join_clear_half_w_}) {
-        if (shadowBlocked(bx + nx * off, by + ny * off)) return false;
-      }
-    }
     return true;
   }
 
@@ -1150,7 +1073,7 @@ private:
     std::vector<PathNode> nodes;
     size_t zoned = 0, unknown = 0;
     for (const auto& n : m.path_data.nodes) {
-      PathNode pn{n.id, n.easting, n.northing, static_cast<int>(n.node_type), n.heading_deg};
+      PathNode pn{n.id, n.easting, n.northing, n.heading_deg};   // node_type 은 쓰지 않는다(경로는 단순 추종)
       // map_provider 가 graph.json Node.Zone 을 MapNode.zone 으로 발행하고 path_planner 가 경로 노드에 복사한다.
       // 모르는 값은 버린다(ZoneIs 가 어느 분기에도 맞지 않아 sidewalk 로 가지만, 지도 오타를 조용히 넘기지 않기 위해).
       if (!n.zone.empty()) {
@@ -1179,11 +1102,9 @@ private:
     } else if (zones_.size() == 0) {
       RCLCPP_INFO_ONCE(get_logger(), "경로 노드에 zone 없음·파일 표 비어 있음 — 전 노드 sidewalk (동등성 모드)");
     }
-    ctx_.hazard.clear();
     completed_logged_ = false;
     ctx_.waypoints_published = false;
     ctx_.pause_sent_for.clear();
-    pause_signal_sent_ = false;
     unpinned_route_ = m.start_node_id.empty();
     if (unpinned_route_) {
       if (!alignStartToPose()) ctx_.pending_align = true;
@@ -1205,22 +1126,9 @@ private:
       return;
     }
     ctx_.goal_distance = m.distance_to_goal;
-    // pause 노드 7/8 거리 트리거 (원본 _check_pause_trigger)
-    if (!pause_signal_sent_ && m.distance_to_goal <= ctx_.pause_trigger_distance &&
-        (t->node_type == 7 || t->node_type == 8)) {
-      const double dur = (t->node_type == 7) ? 2.0 : 4.0;
-      sendPause(dur, t->id, "Node type " + std::to_string(t->node_type) + " pause");
-      pause_signal_sent_ = true;
-      ctx_.pause_until = ctx_.now + dur + 1.0;
-    }
     if (m.goal_reached && m.status_code == 1) {
-      if (!pause_signal_sent_ && (t->node_type == 7 || t->node_type == 8)) {
-        sendPause(t->node_type == 7 ? 2.0 : 4.0, t->id,
-                  "Node type " + std::to_string(t->node_type) + " pause (on reach)");
-      }
       ctx_.path.markGoalCompleted(m.goal_id);
-      pause_signal_sent_ = false;
-      ctx_.waypoints_published = false;
+        ctx_.waypoints_published = false;
       ctx_.goal_distance.reset();
       if (ctx_.path.advanceToNextNode()) {
         const PathNode* n = ctx_.target();
@@ -1244,6 +1152,9 @@ private:
   {
     hunter_speed_ = m.linear_velocity;
     hunter_speed_t_ = steadyNow();
+    uint8_t drivers = 0;
+    for (const auto& a : m.actuator_states) drivers |= a.driver_state;
+    ctx_.self_diag.onStatus(hunter_speed_t_, m.error_code, m.battery_voltage, drivers);
     const int mode = m.control_mode;
     if (mode != ctx_.control_mode) {
       const char* name = mode == 0 ? "대기" : mode == 1 ? "CAN(자율)" : mode == 3 ? "RC(수동)" : "?";
@@ -1299,10 +1210,8 @@ private:
     ctx_.resetTick();
     updateAnchorDelta();
 
-    if (hazard_enable_) takeGridSnap();
     if (ctx_.crosswalk.active()) fillCrosswalkInput();
     tree_.tickOnce();
-    for (const auto& s : ctx_.hazard_log) RCLCPP_WARN(get_logger(), "[HAZARD] %s", s.c_str());
     publishCrosswalk();
 
     if (ctx_.request_stop) {
@@ -1314,10 +1223,8 @@ private:
     }
     if (!ctx_.path.isFollowing() || !ctx_.pose || !ctx_.path.hasPath()) return;
 
-    // 안전 pause (node_type 9 + stop_flag): 원본 safety_monitor 0.1 s 간격
-    if (ctx_.safety_pause_due && ctx_.now - last_safety_pause_t_ >= 0.1) {
-      sendPause(2.0, "safety_stop_type_9", "Safety stop: obstacle detected (node_type 9)");
-      last_safety_pause_t_ = ctx_.now;
+    if (ctx_.hold) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "[HOLD] %s — 정지 유지", ctx_.hold_reason.c_str());
     }
     for (const auto& pr : ctx_.pause_requests) sendPause(pr.duration, pr.node_id, pr.reason, pr.quiet);
 
@@ -1368,35 +1275,25 @@ private:
   // ------------------------------------------------------------ 출력
   void applyBehavior()
   {
-    const int node_type = ctx_.effectiveNodeType();
     const bool is_final = ctx_.path.isFinalNode();
-    // 현재 목표가 위험 지대 재배치 경유점이면 도달 임계를 좁힌다 — 경유 1.6 m 그대로면 1.5 m 옆으로 옮긴 점이
-    // 원래 경로 위(구덩이 바로 앞)에서 '도달' 처리돼 재배치가 궤적에 반영되지 않는다(10/02 scen7).
-    const PathNode* tgt = ctx_.target();
-    const auto toff = tgt ? ctx_.hazard.offset(tgt->id) : std::make_pair(0.0, 0.0);
-    const bool shifted = (toff.first != 0.0 || toff.second != 0.0);
-    const bool hazard_slow = hazard_enable_ && ctx_.hazardRecent();
     const double cap = ctx_.speed_cap ? *ctx_.speed_cap : -1.0;   // -1 = 상한 없음
-    const BehaviorKey key{node_type, is_final, shifted, hazard_slow, ctx_.overlay, cap};
+    const BehaviorKey key{is_final, ctx_.overlay, cap};
     if (creep_active_) return;   // creep 중에는 creep_off 에서 복원
     if (last_behavior_key_ && key == *last_behavior_key_) return;
     std::string desc; int code = 0;
-    ParamMap p = profiles_.compute(node_type, ctx_.overlay, &desc, &code);
-    p["goal_reached_threshold"] = is_final ? goal_final_ : (shifted ? std::min(goal_via_, hazard_reach_m_) : goal_via_);
-    // 위험물 감지 중 감속 — 제어기가 재배치 경유점을 따라 꺾을 시간을 번다
-    if (hazard_slow) p["max_linear_velocity"] = std::min(p["max_linear_velocity"], hazard_slow_v_);
-    // 횡단보도 접근·횡단 감속(APPROACH/CROSSING). 후진 프로필(max 0)은 그대로 둔다.
+    ParamMap p = profiles_.compute(ctx_.overlay, &desc, &code);
+    p["goal_reached_threshold"] = is_final ? goal_final_ : goal_via_;
+    // 횡단보도 접근·횡단 감속(APPROACH/CROSSING)
     if (cap >= 0.0) p["max_linear_velocity"] = std::min(p["max_linear_velocity"], cap);
     std::string why;
     if (!Profiles::validate(p, &why)) {
-      RCLCPP_ERROR(get_logger(), "invalid behavior params (type=%d overlay='%s' final=%d): %s", node_type,
+      RCLCPP_ERROR(get_logger(), "invalid behavior params (overlay='%s' final=%d): %s",
                    ctx_.overlay.c_str(), is_final ? 1 : 0, why.c_str());
       return;
     }
     sendMppiParams(p, code, desc);
-    RCLCPP_INFO(get_logger(), "[BEHAVIOR] %s type=%d overlay='%s' final=%d max_v=%.2f reach=%.2f%s%s", desc.c_str(),
-                node_type, ctx_.overlay.c_str(), is_final ? 1 : 0, p["max_linear_velocity"], p["goal_reached_threshold"],
-                shifted ? " (hazard-shifted target)" : (hazard_slow ? " (hazard ahead)" : ""),
+    RCLCPP_INFO(get_logger(), "[BEHAVIOR] %s overlay='%s' final=%d max_v=%.2f reach=%.2f%s", desc.c_str(),
+                ctx_.overlay.c_str(), is_final ? 1 : 0, p["max_linear_velocity"], p["goal_reached_threshold"],
                 cap >= 0.0 ? " (crosswalk speed cap)" : "");
     last_behavior_key_ = key;
     last_params_ = p; last_code_ = code; last_desc_ = desc;
@@ -1444,11 +1341,8 @@ private:
       status_pub_->publish(s);
       if (state == "NORMAL") RCLCPP_INFO(get_logger(), "[BLOCKED] cleared -> NORMAL");
       else RCLCPP_WARN(get_logger(), "[BLOCKED] state -> %s", state.c_str());
-    } else if (a == "creep_on" && hazard_enable_ && ctx_.hazardRecent()) {
-      // 위험물(구덩이·장애물) 앞 정체에서 저속 전진은 위험물 쪽으로 밀어 넣는다(10/02 scen8 추락) — 하지 않는다.
-      RCLCPP_WARN(get_logger(), "[BLOCKED] creep suppressed — hazard ahead (wait for assist)");
     } else if (a == "creep_on") {
-      ParamMap p = last_params_.empty() ? profiles_.compute(ctx_.effectiveNodeType(), ctx_.overlay) : last_params_;
+      ParamMap p = last_params_.empty() ? profiles_.compute(ctx_.overlay) : last_params_;
       p["max_linear_velocity"] = ctx_.blocked.params().creep_speed;
       p["min_linear_velocity"] = 0.0;
       sendMppiParams(p, last_code_, "BLOCKED creep (" + last_desc_ + ")");
@@ -1493,9 +1387,8 @@ private:
     geometry_msgs::msg::PoseStamped mp;
     mp.header.stamp = now();
     mp.header.frame_id = "map";
-    const auto off = ctx_.hazard.offset(n.id);   // 위험 지대 재배치(없으면 0)
-    mp.pose.position.x = n.x + off.first - *origin_e_;
-    mp.pose.position.y = n.y + off.second - *origin_n_;
+    mp.pose.position.x = n.x - *origin_e_;
+    mp.pose.position.y = n.y - *origin_n_;
     mp.pose.position.z = 0.0;
     const double yaw = std::fmod(n.heading_deg, 360.0) * M_PI / 180.0;
     mp.pose.orientation.z = std::sin(yaw / 2.0);
@@ -1548,14 +1441,14 @@ private:
         m.header.stamp = now();
         m.header.frame_id = "odom";
         m.current_goal = *cur;
-        m.current_goal_node_type = t->node_type;
-        m.current_goal_reverse_heading = (t->node_type == 2 || t->node_type == 4);
+        m.current_goal_node_type = 1;            // 노드 유형은 전달하지 않는다(항상 일반 전진)
+        m.current_goal_reverse_heading = false;
         for (const auto& n : ctx_.path.nextNodes(3)) {
           auto wp = makeOdomPose(n);
           if (!wp) continue;
           m.next_waypoints.push_back(*wp);
-          m.next_waypoints_node_types.push_back(n.node_type);
-          m.next_waypoints_reverse_heading.push_back(n.node_type == 2 || n.node_type == 4);
+          m.next_waypoints_node_types.push_back(1);
+          m.next_waypoints_reverse_heading.push_back(false);
         }
         m.path_id = ctx_.path.pathId();
         m.current_waypoint_index = ctx_.path.currentIndex();
@@ -1569,35 +1462,32 @@ private:
     last_target_republish_t_ = ctx_.now;
   }
 
-  // /bt/behavior: "행동|에스컬레이션|목표노드|zone=..|type=.." — 구성 요소가 바뀐 틱에만 문자열을 만들어 발행한다.
+  // /bt/behavior: "행동|에스컬레이션|목표노드|zone=.." — 구성 요소가 바뀐 틱에만 문자열을 만들어 발행한다.
   void publishBehaviorIfChanged()
   {
     const PathNode* t = ctx_.target();
     static const std::string kNoTarget = "-";
-    const BehaviorPub cur{ctx_.behavior_name, ctx_.blocked.state(), t ? t->id : kNoTarget, ctx_.zone(),
-                          ctx_.effectiveNodeType()};
+    const BehaviorPub cur{ctx_.behavior_name, ctx_.blocked.state(), t ? t->id : kNoTarget, ctx_.zone()};
     if (last_behavior_pub_ && cur == *last_behavior_pub_) return;
     std_msgs::msg::String m;
-    m.data = cur.behavior + "|" + cur.blocked + "|" + cur.target + "|zone=" + cur.zone + "|type=" +
-             std::to_string(cur.node_type);
+    m.data = cur.behavior + "|" + cur.blocked + "|" + cur.target + "|zone=" + cur.zone;
     behavior_pub_->publish(m);
     last_behavior_pub_ = cur;
   }
 
   // ------------------------------------------------------------ 멤버
   struct BehaviorKey {   // applyBehavior 가 마지막으로 발행한 MPPIParams 의 결정 요소
-    int node_type; bool is_final, shifted, hazard_slow; std::string overlay; double speed_cap;
+    bool is_final; std::string overlay; double speed_cap;
     bool operator==(const BehaviorKey& o) const
     {
-      return node_type == o.node_type && is_final == o.is_final && shifted == o.shifted &&
-             hazard_slow == o.hazard_slow && overlay == o.overlay && speed_cap == o.speed_cap;
+      return is_final == o.is_final && overlay == o.overlay && speed_cap == o.speed_cap;
     }
   };
   struct BehaviorPub {   // /bt/behavior 마지막 발행 내용
-    std::string behavior, blocked, target, zone; int node_type;
+    std::string behavior, blocked, target, zone;
     bool operator==(const BehaviorPub& o) const
     {
-      return node_type == o.node_type && behavior == o.behavior && blocked == o.blocked && target == o.target &&
+      return behavior == o.behavior && blocked == o.blocked && target == o.target &&
              zone == o.zone;
     }
   };
@@ -1616,18 +1506,10 @@ private:
   bool join_nearest_ = false, join_check_approach_ = true, realign_on_engage_ = true;
   double join_max_approach_ = 40.0, join_clear_half_w_ = 0.45, join_pass_radius_ = 2.0, realign_move_m_ = 2.0;
   int join_clear_lethal_ = 90;
-  bool hazard_enable_ = false;
-  int hazard_lethal_ = 50;
-  double hazard_shadow_m_ = 1.2;
-  double hazard_reach_m_ = 0.6;
-  double hazard_slow_v_ = 0.5;
-  nav_msgs::msg::OccupancyGrid::ConstSharedPtr snap_grid_;
-  bool snap_ok_ = false;
-  double snap_tx_ = 0.0, snap_ty_ = 0.0, snap_c_ = 1.0, snap_s_ = 0.0;
   std::optional<double> origin_e_, origin_n_;
-  bool unpinned_route_ = false, pause_signal_sent_ = false, creep_active_ = false, completed_logged_ = false;
+  bool unpinned_route_ = false, creep_active_ = false, completed_logged_ = false;
   std::optional<Pose2D> align_pose_, last_tf_, tf_at_publish_;
-  double prev_pose_t_ = 0.0, last_safety_pause_t_ = 0.0, last_target_republish_t_ = 0.0;
+  double prev_pose_t_ = 0.0, last_target_republish_t_ = 0.0;
   std::optional<BehaviorKey> last_behavior_key_;
   std::optional<BehaviorPub> last_behavior_pub_;
   std::string last_hint_, last_desc_;
@@ -1688,7 +1570,6 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<cci::PlannedPath>::SharedPtr path_sub_;
   rclcpp::Subscription<cci::ControllerGoalStatus>::SharedPtr goal_sub_;
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr stop_sub_;
   rclcpp::Subscription<map_interfaces::msg::UtmLayer>::SharedPtr datum_sub_;
   rclcpp::Subscription<hunter_msgs::msg::HunterStatus>::SharedPtr hunter_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_sub_;

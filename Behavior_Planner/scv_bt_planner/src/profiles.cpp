@@ -65,15 +65,11 @@ bool Profiles::loadProfiles(const std::string& yaml_path, std::string* error)
     return false;
   }
   if (root["smppi_config_path"]) smppi_config_path_ = root["smppi_config_path"].as<std::string>();
-  node_profiles_.clear();
   overlays_.clear();
-  if (root["node_profiles"] && root["node_profiles"].IsMap()) {
-    for (const auto& kv : root["node_profiles"]) {
-      const int t = kv.first.as<int>();
-      ProfileDef p = readProfile(kv.second, "type_" + std::to_string(t));
-      if (p.code == 0) p.code = t;
-      node_profiles_[t] = p;
-    }
+  base_ = ProfileDef{"forward", "Path following", 1, {}, {}};
+  if (root["base"] && root["base"].IsMap()) {
+    base_ = readProfile(root["base"], "forward");
+    if (base_.code == 0) base_.code = 1;
   }
   if (root["overlays"] && root["overlays"].IsMap()) {
     for (const auto& kv : root["overlays"]) {
@@ -82,10 +78,6 @@ bool Profiles::loadProfiles(const std::string& yaml_path, std::string* error)
       p.name = name;
       overlays_[name] = p;
     }
-  }
-  if (node_profiles_.empty()) {
-    if (error) *error = "profiles yaml has no node_profiles";
-    return false;
   }
   return true;
 }
@@ -138,33 +130,22 @@ bool Profiles::loadBaseline(const std::string& smppi_yaml_path, std::string* err
   return true;
 }
 
-const ProfileDef* Profiles::nodeProfile(int node_type) const
-{
-  auto it = node_profiles_.find(node_type);
-  return it == node_profiles_.end() ? nullptr : &it->second;
-}
-
 const ProfileDef* Profiles::overlay(const std::string& name) const
 {
   auto it = overlays_.find(name);
   return it == overlays_.end() ? nullptr : &it->second;
 }
 
-ParamMap Profiles::compute(int node_type, const std::string& overlay_name,
-                           std::string* description, int* code) const
+ParamMap Profiles::compute(const std::string& overlay_name, std::string* description, int* code) const
 {
-  const ProfileDef* np = nodeProfile(node_type);
-  if (!np) { np = nodeProfile(1); node_type = 1; }   // 원본: 미지 유형은 1
   ParamMap p = baseline_;
-  if (np) {
-    for (const auto& [k, m] : np->multipliers) {
-      auto it = baseline_.find(k);
-      if (it != baseline_.end()) p[k] = it->second * m;
-    }
-    for (const auto& [k, v] : np->overrides) p[k] = v;
+  for (const auto& [k, m] : base_.multipliers) {
+    auto it = baseline_.find(k);
+    if (it != baseline_.end()) p[k] = it->second * m;
   }
-  std::string desc = np ? np->description : ("Behavior " + std::to_string(node_type));
-  int c = node_type;
+  for (const auto& [k, v] : base_.overrides) p[k] = v;
+  std::string desc = base_.description;
+  int c = base_.code;
   if (!overlay_name.empty()) {
     const ProfileDef* ov = overlay(overlay_name);
     if (ov) {

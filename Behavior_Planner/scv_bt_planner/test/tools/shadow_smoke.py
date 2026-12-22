@@ -5,15 +5,15 @@
   - /map_provider_node/utm  datum (latched)
   - map->odom TF (항등)
   - /odometry/global        차량 위치
-  - /planned_path_detailed  4노드 경로 (N0001 -> N0002(road) -> N0003(crosswalk, type3) -> N0004(gps_denied), 90도 좌회전 포함)
+  - /planned_path_detailed  4노드 경로 (N0001 -> N0002(road) -> N0003(crosswalk) -> N0004(gps_denied), 90도 꺾임 포함)
                             구역은 MapNode.zone 에 실어 보낸다 — map_provider → path_planner 경로와 같은 입력 형식.
-  - /goal_status            현재 목표까지 거리 (회전 창·pause 트리거용)
+  - /goal_status            현재 목표까지 거리 (pause 트리거용)
 
 기대:
   1) /bt/multiple_waypoints 가 발행되고 current_goal.header.frame_id == 'N0001'
-  2) /bt/mppi_update_params 가 발행되고 current_behavior_type == 1 (N0001 은 zone 없음 → 동등성 경로)
+  2) /bt/mppi_update_params 가 발행되고 current_behavior_type == 1 (N0001 은 zone 없음 → 기본 경로 추종)
   3) 목표를 N0002 로 넘기면(goal_status reached) road 오버레이(코드 21, max_v 1.25×)로 바뀐다
-  4) N0003 접근(goal_distance 0.5) 시 좌회전 창 → turn_left(코드 25) 또는 crosswalk pause 발행
+  4) N0003 은 90도 꺾이는 지점이지만 회전 행동은 없다 → crosswalk(코드 22), 접근(goal_distance 0.5) 시 진입 pause 1회
 사용: ros2 run scv_bt_planner bt_planner_node --ros-args -p mode:=shadow &     # map_file_path 불필요 (zone 은 경로에 실림)
       python3 shadow_smoke.py
 """
@@ -132,15 +132,14 @@ def main():
     check('road overlay code 21', n.params and n.params[-1].current_behavior_type == 21,
           f'(last={n.params[-1].current_behavior_type if n.params else "-"})')
 
-    # N0002 도달 → N0003 (crosswalk, type 3, 좌회전 90도 지점). 접근 4.5 m: 회전 창 6 m 안 → turn_left
+    # N0002 도달 → N0003 (crosswalk, 90도 꺾이는 지점). 회전 행동은 없으므로 거리와 무관하게 crosswalk 오버레이
     n.target = (9.0, 0.0)
     n.send_goal_status('N0002', 0.2, reached=True); n.spin_for(1.0)
     n.send_goal_status('N0003', 4.5); n.spin_for(0.6)
-    check('turn_left overlay code 25 near N0003', n.params and n.params[-1].current_behavior_type == 25,
+    check('crosswalk overlay code 22 near N0003 (no turn behavior)', n.params and n.params[-1].current_behavior_type == 22,
           f'(last={n.params[-1].current_behavior_type if n.params else "-"} max_v={n.params[-1].max_linear_velocity if n.params else 0:.2f})')
-    # 회전 창 밖(7 m)이면 crosswalk 로 내려간다
     n.send_goal_status('N0003', 7.0); n.spin_for(0.6)
-    check('crosswalk overlay code 22 outside turn window', n.params and n.params[-1].current_behavior_type == 22,
+    check('crosswalk overlay code 22 stays', n.params and n.params[-1].current_behavior_type == 22,
           f'(last={n.params[-1].current_behavior_type if n.params else "-"})')
     # pause 트리거 거리 안으로 → PauseBeforeEntry 1회
     n.send_goal_status('N0003', 0.5); n.spin_for(0.6)

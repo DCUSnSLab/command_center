@@ -16,7 +16,7 @@ BT 행동 플래너는 **기존 simple_behavior_planner 와 같은 입출력 계
 | 입력 | `/planned_path_detailed`(PlannedPath), 위치(`/odom` 또는 `/odometry/global`), `/goal_status`, `/hunter_status`, `/emergency_stop`, `/stop_flag`, `/map_provider_node/utm`(datum), `/costmap`(합류 통행성) |
 | 출력(active) | `/multiple_waypoints` 또는 `/target_waypoints`, `/mppi_update_params`, `/pause_command`, `/behavior_status`, `/blocked_assist_request`, `/behavior/localization_hint` — simple BP 와 동일 토픽 |
 | 출력(shadow) | 위 토픽에 `/bt/` 접두. 명령 없음 |
-| 항상 | `/bt/behavior` — 결정이 바뀔 때마다 `행동|에스컬레이션|목표노드|zone=..|type=..` |
+| 항상 | `/bt/behavior` — 결정이 바뀔 때마다 `행동|에스컬레이션|목표노드|zone=..` |
 | 기록 | `bt_log_file:=auto` → `~/.ros/btlog/bt_<시각>.btlog` (틱 단위 전이, `test/tools/btlog_to_csv.py` 로 CSV) |
 
 ## 2. 설치·빌드
@@ -47,11 +47,11 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 ## 4. 결정 구조 (수정할 때 알아야 할 것)
 
 - 트리: `behavior_trees/scv_behavior.xml`. **모든 노드가 즉시 SUCCESS/FAILURE** 를 돌려주는 결정 트리이고 20 Hz 마다 루트부터 다시 평가합니다. RUNNING 을 쓰지 않으므로 상태(에스컬레이션 타이머·pause 발동·발행 이력)는 `Context`(`bt_nodes.hpp`)에 둡니다.
-- 순서: SafetyGuards(비상정지→Stop) → MissionReady → SafetyPause → AvoidHazardWaypoints(기본 비활성) → CrosswalkRules(ForceSuccess[Fallback: CrosswalkStop → ZoneEntryRules(zone 횡단보도 진입 pause)]) → BlockedEscalation[SelectBehavior] → RefreshWaypoints.
-- SelectBehavior(Fallback): NeedsReverse → IsTurn 좌/우 → CrosswalkActive → ZoneIs crosswalk/shared_road/gps_denied/road → 기본 Drive(sidewalk).
-- 횡단보도(4-1절): semantic crosswalk 폴리곤이 있으면 `CrosswalkStop` 이 맡고(SUCCESS), 없으면 FAILURE 로 기존 zone pause 경로.
-- 그림: `docs/pres/graph/bt_tree_part1_top.png`(상위), `bt_tree_part2_select.png`(행동 선택) — 노드별 근거·전이 조건 포함. Graphviz 소스 `.dot` 동봉.
-- 행동 프로필: `config/behavior_profiles.yaml` = `node_profiles`(node_type → 현행 behavior_modifiers 와 **동일 값**) × `overlays`(구역·회전). MPPIParams = smppi baseline × node_profile × overlay. `Drive(sidewalk)` 는 overlay 없음 = simple 과 같은 결정.
+- 순서(2026-12-21 개편): SafetyGuards(비상정지→Stop) → SelfDiagnosis(차량 하드웨어 이상→Hold) → MissionReady → BehaviorSelector(BlockedEscalation[SelectBehavior]) → RefreshWaypoints. 그래프 노드 유형(node_type)은 읽지 않는다.
+- SelectBehavior(Fallback): Crosswalk(CrosswalkStop→CrosswalkActive→Drive crosswalk) → CrosswalkZone(ZoneIs crosswalk→PauseBeforeEntry→Drive crosswalk) → ZoneIs shared_road/gps_denied/road → 기본 Drive(sidewalk, 경로 단순 추종). 후진·회전 가지는 없다.
+- 횡단보도(4-1절): semantic crosswalk 폴리곤이 있으면 `CrosswalkStop` 이 맡고(SUCCESS), 없으면 FAILURE 로 다음 가지(zone pause).
+- 그림: `docs/diagrams/bt_2_tree_order.svg`(루트 5단계), `bt_5_behavior_select.svg`(행동 선택).
+- 행동 프로필: `config/behavior_profiles.yaml` = `base`(기본, 경로 단순 추종) × `overlays`(구역). MPPIParams = smppi baseline × base × overlay. `Drive(sidewalk)` 는 overlay 없음. simple BP 와의 결정 동등성은 2026-12-21 부터 목표가 아니다.
 - 구역(Zone): graph.json 의 `Node.Zone`(`sidewalk|road|crosswalk|shared_road|gps_denied`). 없으면 sidewalk. 전달은 토픽으로: map_provider 가 `MapNode.zone` 에 실어 발행 → path_planner 가 경로 노드에 그대로 복사 → BT 는 `PlannedPath.path_data.nodes[].zone` 을 읽는다. **SCV_MapManager 의 `map_interfaces`(MapNode `zone` 필드, 브랜치 `feature/mapnode-zone_park`) 와 함께 빌드해야 한다.** 번들 graph.json 에 Zone 이 없으면 빈 값으로 와서 종전과 같은 동등성 모드. 모르는 값은 경고 후 sidewalk. `map_file_path`(파일 직접 읽기)는 하위 호환용으로 남겨 두었고, 경로 노드에 zone 이 없을 때만 참조한다.
 
 ### 4-1. 횡단보도 (2026-11-27)
@@ -87,9 +87,9 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 |---|---|
 | 새 조건/행동 노드 | `bt_nodes.hpp/.cpp` 에 클래스 추가 → `registerScvNodes()` 등록 → XML 에 배치. 즉시 SUCCESS/FAILURE 만 반환할 것 |
 | 구역별 속도·가중치 | `behavior_profiles.yaml` `overlays` 값 (코드 변경 없음, 재빌드만) |
-| node_type 프로필 | `behavior_profiles.yaml` `node_profiles` — simple 의 behavior_modifiers 와 같이 유지해야 동등성 보존 |
+| 기본 프로필 | `behavior_profiles.yaml` `base` (노드 유형별 프로필은 없다) |
 | 에스컬레이션 시간 | `config/bt_planner_params.yaml` `blocked.*` (detect 4 s → wait 12 s → creep 10 s → assist 15 s 반복) |
-| 회전 판정 | `turn.min_deg`(35) `turn.window_m`(6) |
+| 차량 자가 진단 | `config/bt_planner_params.yaml` `self_diag.*` (오류 비트 마스크·배터리 하한·수신 끊김 시간), 판정 `self_diagnosis.hpp` |
 | 트리 편집 | Groot2 로 XML 편집 가능(노드 모델은 `registerScvNodes` 의 포트 정의) |
 
 변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 6 바이너리 77건 — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
@@ -109,8 +109,8 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 
 1. Zone 은 map_provider → path_planner → PlannedPath 로 전달된다(4절). 번들에 Zone 을 넣는 도구는 SCV_MapManager `ros2 run map_generator graph_zones --bundle ~/scv_maps/<map_id> [--set ID=zone …] --write`(dry-run 기본; 음영 게이트→gps_denied, semantic crosswalk 폴리곤→crosswalk 자동, 나머지 수동). **차량 운용 번들에는 아직 적용 전** — 횡단보도·도로 구간 노드 ID 를 정해 적용해야 구역 행동이 켜진다. 차량 워크스페이스는 SCV_MapManager 의 `zone` 필드 포함 버전으로 `map_interfaces` 를 다시 빌드해야 한다(의존 패키지 전체 재빌드). 챔버(V100 Pod)에서는 10/19 경로 전달·구역 행동(crosswalk pause, shared_road 감속)을 확인했다.
 2. 인지 입력 미사용: 장애물·구덩이는 코스트맵을 통해 SMPPI 가 피하고, BT 는 막힘 에스컬레이션만 담당. 위험 코스 통과 여부는 perception 품질에 좌우됨(10/08 Pod: 차량 perception 으로는 simple·bt 모두 S1 구덩이 실패).
-3. 미이식: probe far_wall 분류, node_type 12/13 재계획, 후방 목표 자동 후진(`reverse.allow_behind_goal` 기본 false), traffic_light 정지.
-4. `AvoidHazardWaypoints` 는 기본 비활성(`hazard.enable=false`) — 챔버에서 hold 교착이 있어 켜지 말 것.
+3. 미이식: probe far_wall 분류, 후진(node_type 을 읽지 않으므로 후진 구간 없음), traffic_light 정지.
+4. 위험 경유점 재배치(`AvoidHazardWaypoints`)는 2026-12-21 에 제거했다 — 장애물 회피는 코스트맵·SMPPI 몫이다.
 5. simple BP 의 `join_frame_fix`(기본 false)는 합류 프레임 결함 수정 스위치 — 팀 결정 전까지 끔.
 
 ## 8. 함정 (실제로 겪은 것)

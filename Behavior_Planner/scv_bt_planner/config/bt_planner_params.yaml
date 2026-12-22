@@ -16,7 +16,6 @@ bt_planner:
     target_waypoints_topic: "/target_waypoints"
     mppi_params_topic: "/mppi_update_params"   # smppi 가 구독하는 토픽 (simple BP 와 동일)
     emergency_stop_topic: "/emergency_stop"
-    stop_flag_topic: "/stop_flag"
     pause_command_topic: "/pause_command"
     behavior_status_topic: "/behavior_status"
     assist_request_topic: "/blocked_assist_request"
@@ -54,11 +53,14 @@ bt_planner:
       max_dist_m: 2.0
 
     # --- BT 전용 ---
-    turn:
-      min_deg: 35.0
-      window_m: 6.0
-    reverse:
-      allow_behind_goal: false           # true 면 후방 목표+양방향 링크에서도 후진 허용 (초기 OFF)
+    # 차량 자가 진단: /hunter_status 로 차체 하드웨어 이상을 보고, 이상이면 정지 유지(pause 갱신)
+    self_diag:
+      enable: true
+      require_status: false              # true 면 /hunter_status 를 한 번도 못 받은 것도 이상(시뮬레이터에서는 false)
+      timeout_s: 1.0                     # 받다가 이 시간 넘게 끊기면 이상
+      fault_mask: 1017                   # 0x03F9 error_code 비트: 배터리 고장·모터 통신·조향 엔코더·모터 드라이버·상위 통신
+      driver_fault_mask: 62              # 0x3E driver_state 비트: 과열·과부하·센서 고장·드라이버 고장
+      min_battery_v: 0.0                 # 이보다 낮으면 이상. 0 = 검사 안 함(차량 실측 후 정할 것)
     groot2_port: 0
     tick_stats_sec: 60.0                 # [TICK] 틱 비용 통계(avg/max/주기 초과) 로그 주기 [s], 0 = 끔
 
