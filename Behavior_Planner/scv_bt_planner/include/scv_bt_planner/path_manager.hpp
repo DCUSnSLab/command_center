@@ -15,7 +15,6 @@ struct PathNode {
   double x = 0.0;        // 절대 UTM easting (map 프레임 좌표가 아님)
   double y = 0.0;        // 절대 UTM northing
   double heading_deg = 0.0;  // ENU, 동쪽 0, 반시계 양
-  std::string zone;          // MapNode.zone (map_provider→path_planner 경유). 빈 값 = 미지정 → ZoneTable/기본 sidewalk
 };
 
 class PathManager {

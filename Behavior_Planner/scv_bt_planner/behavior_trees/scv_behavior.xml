@@ -2,8 +2,8 @@
 <!--
   SCV 행동 트리 (2026-12-21 개편: 그래프 노드 유형(node_type) 의존 제거).
 
-  기본 동작은 글로벌 플래너가 준 전역 경로의 단순 추종이다. 상황별 동작(횡단보도·구역)은 BehaviorSelector 안에서만 고른다.
-  graph.json 노드의 type 값은 읽지 않는다 — 후진·정밀·속도·정지 유형은 더 이상 동작을 바꾸지 않는다.
+  기본 동작은 글로벌 플래너가 준 전역 경로의 단순 추종이다. 상황별 동작은 BehaviorSelector 안에서만 고른다.
+  graph.json 노드의 type·zone 값은 읽지 않는다.
 
   모든 노드는 즉시 SUCCESS/FAILURE 를 돌려주는 결정 트리 방식이다 — 20 Hz 마다 루트부터 다시 평가하고,
   상태(에스컬레이션 타이머·정지 이력·발행 이력)는 Context 에 둔다. RUNNING 을 쓰지 않는다.
@@ -32,19 +32,23 @@
       <MissionReady/>
 
       <!-- 4. 행동 선택: 위에서부터 처음 맞는 가지 하나. 정체 대응(WAIT/CREEP/ASSIST)은 고른 행동 위에 얹힌다.
-              횡단보도가 첫 가지 — 다른 어떤 행동보다 먼저 평가된다.
-                Crosswalk       : semantic 횡단보도 폴리곤 상태기(NONE→APPROACH→STOPPED→CROSSING)가 동작 중일 때.
-                                  STOPPED 동안은 의도된 정지라 정체 대응이 돌지 않는다.
-                CrosswalkZone   : 폴리곤이 없는 지도에서 구역이 crosswalk 인 노드 — 진입 전 2초 정지.
-                그 밖의 구역    : shared_road / gps_denied / road 프로필.
-                FollowPath      : 기본 — 전역 경로 단순 추종(sidewalk 프로필). -->
+              지도는 위치만 준다(graph = 경로, semantic = 횡단보도 위치). 조건은 상황 판단(situation.hpp) 결과를 읽는다.
+                Crosswalk         : 횡단보도 상태기(NONE→APPROACH→STOPPED→CROSSING)가 동작 중. 차는 인지 모듈 결과로 확인.
+                                    건너는 중 차도에서 서지 않도록 다른 가지보다 먼저 평가한다.
+                EnvironmentUnsafe : 장애물 센서 끊김(정지) / 위치를 믿기 어려움·폭이 좁음(감속).
+                PersonOncoming    : 마주 오는 사람 — 감속, 아주 가까우면 정지. (인지 모듈)
+                OvertakePerson    : 앞사람 추월 판단 — 지금은 기록만 하고 항상 다음 가지로 넘긴다. (인지 모듈)
+                PersonFollow      : 앞사람과 간격을 두고 속도를 맞춘다. (인지 모듈)
+                FollowPath        : 기본 — 전역 경로 단순 추종(sidewalk 프로필).
+              SafetyLimit 은 환경·사람 제한을 함께 건다 — 환경 가지가 뽑혀도 사람 앞 정지는 빠지지 않는다.
+              횡단보도 가지에서는 차도에 들어서기 전까지만 건다. -->
       <BlockedEscalation name="BehaviorSelector">
         <Fallback name="SelectBehavior">
-          <Sequence name="Crosswalk"><CrosswalkStop/><CrosswalkActive/><Drive profile="crosswalk"/></Sequence>
-          <Sequence name="CrosswalkZone"><ZoneIs zone="crosswalk"/><PauseBeforeEntry sec="2.0"/><Drive profile="crosswalk"/></Sequence>
-          <Sequence><ZoneIs zone="shared_road"/> <Drive profile="shared_road"/></Sequence>
-          <Sequence><ZoneIs zone="gps_denied"/>  <Drive profile="gps_denied"/></Sequence>
-          <Sequence><ZoneIs zone="road"/>        <Drive profile="road"/></Sequence>
+          <Sequence name="Crosswalk"><CrosswalkStop/><CrosswalkActive/><SafetyLimit/><Drive profile="crosswalk"/></Sequence>
+          <Sequence name="Environment"><EnvironmentUnsafe/><SafetyLimit/><Drive profile="caution"/></Sequence>
+          <Sequence name="Oncoming"><PersonOncoming/><SafetyLimit/><Drive profile="yield_person"/></Sequence>
+          <OvertakePerson/>
+          <Sequence name="PersonFollow"><PersonAhead/><SafetyLimit/><Drive profile="follow_person"/></Sequence>
           <Drive name="FollowPath" profile="sidewalk"/>
         </Fallback>
       </BlockedEscalation>

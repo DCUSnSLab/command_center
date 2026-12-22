@@ -18,7 +18,7 @@
 #include "scv_bt_planner/path_manager.hpp"
 #include "scv_bt_planner/profiles.hpp"
 #include "scv_bt_planner/self_diagnosis.hpp"
-#include "scv_bt_planner/zone_table.hpp"
+#include "scv_bt_planner/situation.hpp"
 
 namespace scv_bt_planner {
 
@@ -44,15 +44,21 @@ struct Context {
   std::optional<double> goal_distance;   // /goal_status.distance_to_goal (현재 목표 일치 시)
   double now = 0.0;                  // steady 초
   double pause_until = 0.0;
-  double pause_trigger_distance = 0.8;
   double anchor_moved_m = 0.0;       // 마지막 웨이포인트 발행 이후 map→odom 병진 이동량
   double anchor_moved_deg = 0.0;     // 동 회전량
   bool waypoints_published = false;
-  const ZoneTable* zones = nullptr;
   const Profiles* profiles = nullptr;
   double near_goal_hold_off = 0.8;
   bool probe_far_wall = false;
   BlockedWaitMonitor blocked;
+  // 상황 판단: 호스트가 입력(env_in·person_in)을 채우고 assessSituation() 을 부른 뒤 트리를 돌린다. 조건 노드는 결과만 읽는다.
+  EnvironmentMonitor env;
+  EnvironmentMonitor::Input env_in;
+  PersonMonitor person;
+  PersonMonitor::Input person_in;
+  void assessSituation();
+  // 경로 polyline(map): 이미 지난 노드 몇 개 → 현재 목표 → 이후. 노드 좌표는 절대 UTM 이라 datum 을 뺀다. 못 만들면 빈 목록.
+  std::vector<xw::Pt> mapPath(const std::optional<xw::Pt>& vehicle) const;
   // 횡단보도 상태기 (CrosswalkStop 노드). 폴리곤·점유·검출·map 자세는 노드가 채우고, 경로 polyline 은
   // CrosswalkStop 이 path + map_origin_utm 으로 만든다(노드 좌표는 절대 UTM).
   CrosswalkMonitor crosswalk;
@@ -73,11 +79,12 @@ struct Context {
   std::vector<std::string> blocked_actions;
   std::vector<PauseRequest> pause_requests;
   std::optional<std::string> localization_hint;
-  std::set<std::string> pause_sent_for;  // PauseBeforeEntry 발동 이력 (노드 ID)
-  std::string last_selected_zone;
+  bool situation_hold = false;       // SafetyLimit 이 정지 유지 중(센서 끊김·마주 오는 사람) — 정체 에스컬레이션 대상 아님
+  std::string limit_reason;          // 이번 틱 속도 상한·정지의 사유(로그용)
+  bool behavior_selected = false;    // 이번 틱에 행동을 골랐다(Drive). 거짓이면 호스트는 주행 설정을 새로 보내지 않는다
   // 횡단보도 출력 (CrosswalkStop): 정지 유지 중이면 정체 에스컬레이션을 멈춘다(의도된 정지).
   bool crosswalk_hold = false;
-  std::optional<double> speed_cap;        // 최고 속도 상한(APPROACH/CROSSING). nullopt = 없음
+  std::optional<double> speed_cap;        // 최고 속도 상한(횡단보도·환경·사람). nullopt = 없음
   std::string crosswalk_assist;           // 비어 있지 않으면 이번 틱 assist 요청 문구
   std::vector<std::string> crosswalk_log; // 이번 틱 상태 전이 사유
 
@@ -85,20 +92,10 @@ struct Context {
   void resetTick();
 
   // ---------- 파생 조회 ----------
-  // zone() 은 한 틱에 여러 노드(ZoneIs, Drive, 발행부)가 부르므로 목표 노드별로 한 번만 계산해 둔다.
-  // 캐시는 resetTick() 에서 비운다. 경로 교체(setPath)는 콜백에서 일어나고 틱과 같은 스레드라 틱 중간에는 바뀌지 않는다.
   const PathNode* target() const { return path.currentTarget(); }
-  // 현재 목표 노드의 Zone. 우선순위: 경로 노드의 zone(PlannedPath.path_data.nodes[].zone, map_provider 가 채움)
-  // → ZoneTable(graph.json 파일, 하위 호환) → 기본 sidewalk.
-  const std::string& zone() const;
   double distToTarget() const;              // pose 기준, 미상이면 +inf
   bool baseListening() const { return control_mode < 0 || control_mode == 1; }
   bool shouldBeMoving() const;
-
-private:
-  void refreshCache() const;
-  mutable const PathNode* cache_target_ = nullptr;   // 캐시가 유효한 목표 노드(nullptr = 무효)
-  mutable const std::string* cache_zone_ = nullptr;   // 경로 노드·ZoneTable·정적 기본값 중 하나를 가리킨다(복사 없음)
 };
 
 // 포트는 XML 리터럴(정적)이라 첫 틱에 한 번만 읽는다 — getInput 은 호출마다 포트 표 탐색 + 문자열 파싱을 한다.
@@ -139,14 +136,31 @@ public:
 private: Context& ctx_;
 };
 
-class ZoneIs : public BT::ConditionNode {
+// 주행 환경이 안전하지 않으면 SUCCESS(장애물 센서 끊김·위치를 믿기 어려움·폭이 좁음).
+class EnvironmentUnsafe : public BT::ConditionNode {
 public:
-  ZoneIs(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
-  static BT::PortsList providedPorts() { return {BT::InputPort<std::string>("zone")}; }
+  EnvironmentUnsafe(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
   BT::NodeStatus tick() override;
-private:
-  Context& ctx_;
-  std::optional<std::string> zone_;
+private: Context& ctx_;
+};
+
+// 앞쪽 경로 위의 사람이 다가오는 중이면 SUCCESS.
+class PersonOncoming : public BT::ConditionNode {
+public:
+  PersonOncoming(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override;
+private: Context& ctx_;
+};
+
+// 앞사람 때문에 속도를 맞춰야 하면 SUCCESS(간격이 넉넉하거나 앞사람이 더 빠르면 FAILURE).
+class PersonAhead : public BT::ConditionNode {
+public:
+  PersonAhead(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override;
+private: Context& ctx_;
 };
 
 // ---- 액션 ----
@@ -174,18 +188,31 @@ private:
   std::string last_why_;
 };
 
-class PauseBeforeEntry : public BT::SyncActionNode {
+// 추월 판단을 기록만 한다(항상 FAILURE → 다음 가지인 따라가기로). 판단 결과는 PersonMonitor::Output 의 overtake_*.
+// 실제 추월 동작은 기록으로 판단이 맞는지 확인한 뒤에 넣는다.
+class OvertakePerson : public BT::ConditionNode {
 public:
-  PauseBeforeEntry(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::SyncActionNode(n, c), ctx_(ctx) {}
-  static BT::PortsList providedPorts() { return {BT::InputPort<double>("sec", 2.0, "진입 전 정지 시간")}; }
+  OvertakePerson(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override;
+private: Context& ctx_;
+};
+
+// 환경·사람 제한을 함께 건다: 속도 상한은 가장 낮은 것, 정지 사유가 하나라도 있으면 정지 유지(pause 갱신). 항상 SUCCESS.
+// 가지 하나만 뽑히므로, 환경 가지가 먼저 뽑혀도 사람 앞 정지가 빠지지 않게 모든 제한을 여기서 합친다.
+class SafetyLimit : public BT::SyncActionNode {
+public:
+  SafetyLimit(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::SyncActionNode(n, c), ctx_(ctx) {}
+  static BT::PortsList providedPorts() { return {}; }
   BT::NodeStatus tick() override;
 private:
   Context& ctx_;
-  std::optional<double> sec_;
+  double last_pause_t_ = -1e9;
+  std::string last_why_;
 };
 
 // 횡단보도 폴리곤(semantic layer) 상태기를 한 틱 돌린다. 폴리곤 기반 로직이 맡으면(enable·폴리곤 있음) SUCCESS,
-// 아니면 FAILURE — 행동 선택의 다음 가지(zone 기반 PauseBeforeEntry)로 간다.
+// 아니면 FAILURE — 행동 선택의 다음 가지로 간다.
 // STOPPED 동안 crosswalk_hold + pause_command 주기 재발행(정지 유지), APPROACH/CROSSING 은 speed_cap.
 class CrosswalkStop : public BT::SyncActionNode {
 public:

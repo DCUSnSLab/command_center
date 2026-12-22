@@ -24,6 +24,7 @@
   <depend>command_center_interfaces</depend>
   <depend>map_interfaces</depend>
   <depend>hunter_msgs</depend>
+  <depend>tracking_msgs</depend>
   <depend>behaviortree_cpp</depend>
   <depend>yaml-cpp</depend>
   <depend>nlohmann-json-dev</depend>

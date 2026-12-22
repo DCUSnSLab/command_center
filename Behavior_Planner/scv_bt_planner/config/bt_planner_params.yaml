@@ -5,7 +5,7 @@ bt_planner:
     tick_hz: 20.0
     tree_file: ""                        # 런치가 채움
     profiles_file: ""                    # 런치가 채움
-    map_file_path: ""                    # graph.json 직접 읽기(하위 호환). 구역은 보통 경로 노드 zone(MapNode.zone)으로 들어온다
+    map_file_path: ""                    # 쓰지 않는다(런치 호환용). 지도 구역은 읽지 않는다
 
     # --- 토픽 (simple_behavior_planner 와 동일 기본값) ---
     current_position_topic: "/odometry/global"
@@ -25,7 +25,6 @@ bt_planner:
     localization_hint_topic: "/behavior/localization_hint"
 
     waypoint_mode: "multiple"            # single | multiple | external
-    pause_trigger_distance: 0.8
     goal_distance_via: 1.6
     goal_distance_final: 0.4
 
@@ -61,11 +60,58 @@ bt_planner:
       fault_mask: 1017                   # 0x03F9 error_code 비트: 배터리 고장·모터 통신·조향 엔코더·모터 드라이버·상위 통신
       driver_fault_mask: 62              # 0x3E driver_state 비트: 과열·과부하·센서 고장·드라이버 고장
       min_battery_v: 0.0                 # 이보다 낮으면 이상. 0 = 검사 안 함(차량 실측 후 정할 것)
+
+    # --- 상황 판단 (BehaviorSelector 조건) ---
+    # 인지 모듈 물체(tracking_msgs/DetectedObjectArray): 횡단보도의 차량 확인과 사람 판단이 함께 쓴다
+    perception:
+      topic: "/tracked_objects_3d"
+      fixed_frame: "odom"                # 속도 이력 프레임(map 은 위치 보정으로 튄다)
+      timeout_s: 1.0                     # stamp 가 이보다 오래되면 미상 → 횡단보도 출발 안 함, 사람 가지 동작 안 함
+      future_tol_s: 0.2
+    env:
+      enable: true
+      require_sensor: false              # true 면 점군을 한 번도 못 받은 것도 끊김
+      sensor_topic: "/velodyne_points"
+      sensor_timeout_s: 1.0              # 끊김 → 정지
+      gps_topic: "/ublox_gps_node/fix"
+      gps_timeout_s: 2.0
+      gps_sigma_max_m: 0.5               # 수평 표준편차가 이보다 크면 GPS 약함(위치 추정의 good_sigma_max 와 같은 값)
+      lidar_loc_topic: "/lio_sam_localization/state"
+      lidar_loc_ok: "Initialized"        # 이 값이면 라이다 위치 추정 정상. GPS 약함 AND 이것도 비정상 → 감속
+      lidar_loc_timeout_s: 3.0           # 상태가 이보다 오래되면 정상으로 치지 않는다(위치 추정 노드가 죽음)
+      min_free_width_m: 1.4              # 경로 앞 비어 있는 폭이 이보다 좁으면 감속(/costmap, 값 >= join_clear_lethal)
+      width_from_m: 1.0
+      width_to_m: 4.0
+      width_scan_half_m: 1.5
+      costmap_timeout_s: 1.0
+      person_mask_m: 0.6                 # 폭을 잴 때 인지된 사람 둘레 이 반경은 뺀다(사람은 사람 가지가 맡는다)
+      slow_speed: 0.5
+      enter_hold_s: 0.5
+      exit_hold_s: 1.0
+    person:
+      enable: true
+      corridor_half_m: 1.0               # 경로 중심에서 이 안의 사람만
+      range_m: 10.0
+      front_m: 0.6                       # 차량 중심 → 앞끝
+      walk_speed: 0.3                    # 경로 방향 속도가 이 이상이면 걷는 중(마주 옴 판정)
+      confirm_s: 0.3
+      oncoming_range_m: 8.0
+      oncoming_speed: 0.5
+      stop_gap_m: 1.5                    # 앞끝에서 이보다 가까이 마주 오면 정지
+      resume_gap_m: 2.2
+      stand_wait_s: 3.0                  # 바로 앞에서 멈춰 선 사람: 이만큼 더 서 있다가 최저 속도로 비켜 간다
+      follow_range_m: 6.0
+      follow_gap_m: 2.0
+      follow_gain: 0.5
+      follow_min_speed: 0.3              # 서 있는 사람 뒤에 묶이지 않게 남기는 속도
+      overtake: { side_offset_m: 0.6, side_width_m: 1.5 }   # 판단은 /bt/situation 에 기록만 한다
+    situation_topic: "/bt/situation"
+
     groot2_port: 0
     tick_stats_sec: 60.0                 # [TICK] 틱 비용 통계(avg/max/주기 초과) 로그 주기 [s], 0 = 끔
 
     # --- 횡단보도 (semantic layer crosswalk 폴리곤, 2026-11-27 설계 계약 v1) ---
-    # 폴리곤이 없으면 무동작 → 기존 zone 기반 PauseBeforeEntry(동등성). 정지는 /pause_command 주기 재발행.
+    # 폴리곤이 없으면 무동작. 정지는 /pause_command 주기 재발행.
     crosswalk:
       enable: true
       semantic_topic: "/map_provider_node/semantic"   # map_interfaces/SemanticLayer (transient_local)
@@ -98,7 +144,11 @@ bt_planner:
       wait_pedestrians: false            # true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙, 차도 주행 관점)
       vehicle:
         enable: true                     # 정지선: 접근 차량 없음이 clear_hold_s 연속이어야 출발. 건너는 중: 접근 차량이 있으면 정지
-        cloud_topic: "/velodyne_points"
+        source: "perception"             # perception = 인지 모듈(위 perception.topic) | cloud = 자체 점군 군집(비교용) | union = 둘 다
+        trk_track_timeout_s: 1.0         # 인지 id 가 이만큼 안 보이면 이력 삭제
+        trk_gate_m: 2.5                  # 예측 위치와 이보다 어긋나면 이력을 비운다(id 재사용)
+        trk_max_speed: 20.0
+        cloud_topic: "/velodyne_points"  # source = cloud | union 일 때만 받는다
         watch_range_m: 25.0              # 횡단보도 옆 가장자리에서 도로 방향으로 보는 거리(라이다 유효 거리)
         edge_margin_m: 0.3               # 차도 띠를 진입·진출 가장자리에서 줄이는 폭(인도 쪽 물체 제외)
         min_speed: 1.5                   # [m/s] 도로 방향 속도가 이 이상이면 차량(보행자 걸음은 제외)

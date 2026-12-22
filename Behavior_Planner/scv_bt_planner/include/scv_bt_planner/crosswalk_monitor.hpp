@@ -24,6 +24,8 @@
 // 코스트맵·점군 어느 쪽이든 inOccupancyArea() 로 판정하면 된다. 검출은 클래스 필터를 거친 map 좌표 목록.
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <functional>
@@ -64,9 +66,39 @@ struct Crossing {
 };
 std::vector<Crossing> crossings(const std::vector<Pt>& line, const Ring& r);
 
-// jay_tracker ros2_tracker.py TEXT Marker "<ClassName> <track_id>" 파싱. 형식이 아니면 false.
+// OpenPCDet ros2_tracker.py·fake_pcdet·xw_vision_fusion TEXT Marker "<ClassName> <track_id>" 파싱. 형식이 아니면 false.
 bool parseDetectionText(const std::string& text, std::string* cls, std::string* id);
 bool classMatches(const std::string& cls, const std::vector<std::string>& classes);   // 대소문자 무시
+// 파싱된 클래스 문자열이 다른 생산자 형식인가(12-09): 숫자 토큰이 섞임("<cls> <id> <static|track> <score>" 를 마지막
+// 공백으로 자르면 "Pedestrian 12 track"), ':' 또는 줄바꿈이 있음(ros2_pvrcnn "<Cls>: <score>", ab3dmot "ID:<n> ...").
+bool looksLikeForeignText(const std::string& cls);
+// id 가 알려진 생산자 형식인가: 첫 줄이 (g|v|gv)?-?[0-9]+ (ros2_tracker·fake_pcdet 정수, xw_vision_fusion v3/g12/gv3)
+bool looksLikeDetectionId(const std::string& id);
+// TEXT 하나: "<ClassName> <id>" 형식이면 true(cls·id 채움), 다른 형식이면 false.
+bool classifyDetectionText(const std::string& text, std::string* cls, std::string* id);
+// 배치: 형식 불일치가 있고 쓸 검출이 0 이면 이 메시지를 버린다(신선한 '빈 검출'로 세지 않음).
+inline bool detectionBatchUsable(size_t n_foreign, size_t n_usable) { return !(n_foreign > 0 && n_usable == 0); }
+
+// ---- 트래커 물체 입력(GEN-1826 이음새, 12-09) — 호스트가 프레임 변환을 마친 값 ----
+// 클래스: 트래커 라벨 문자열 → 정수(0 = 미상). 결정은 클래스가 아니라 도로 방향 속도로 한다(라벨 전환에 강하게).
+enum ObjClass : int { OBJ_UNKNOWN = 0, OBJ_VEHICLE = 1, OBJ_PEDESTRIAN = 2, OBJ_CYCLIST = 3 };
+int classOf(const std::string& label);   // Car/Vehicle → VEHICLE, Pedestrian/Person → PEDESTRIAN, Cyclist/Bicycle → CYCLIST
+struct TrackedObj {
+  unsigned id = 0;        // 트래커 id (0 도 유효한 id)
+  int cls = OBJ_UNKNOWN;
+  Pt c;                   // 중심 (map) — 차도 좌표용. 호스트가 이 프레임을 받을 때의 최신 map←고정 프레임으로 변환
+  Pt cf;                  // 중심 (고정 프레임, 보통 odom) — 속도 이력용. map→odom 은 0.5 s 에 최대 8 m 튄다(12-02 실측)
+  double l = 0.0, w = 0.0;   // 길이·폭 [m] (트래커 템플릿일 수 있음). 0 = 미상 → 가정 크기
+  // 측정 프레임(v1 measured && time_since_measured_s == 0, 제안서 C7). 거짓 = 생산자 코스팅 —
+  // 이력·위험 횟수·수명 어디에도 안 쓴다(jay 코스팅 위치는 이중 적분으로 앞서 있다, D1). 세기만 한다(trk_coast).
+  bool measured = true;
+};
+struct ObjFrame {
+  double t = -1.0;        // 근거 시각(스캔 stamp) [s]
+  uint64_t session = 0;   // 생산자 세션(v1 session_id). 바뀌면 이력 초기화 — 재기동한 트래커는 id 를 다시 쓴다(C4)
+  double fix_yaw = 0.0;   // map←고정 프레임 yaw [rad] — 고정 프레임 속도를 map 의 도로 방향으로 돌릴 때
+  std::vector<TrackedObj> objs;
+};
 
 struct Pt3 {
   double x = 0.0, y = 0.0, z = 0.0;
@@ -138,6 +170,15 @@ public:
     double car_assumed_length_m = 4.5;    // 보이는 길이가 이보다 짧으면 진행 반대쪽으로 이 길이까지 늘린다
     double ego_react_s = 0.5;             // 정지 거리 = v·react + v²/(2·decel)
     double ego_decel = 1.0;               // [m/s²]
+    // --- 트래커 물체 입력(GEN-1826 이음새, 12-09). 판정 규칙(속도·꾸준함·위험·확정)은 점군 경로와 같은 파라미터를 쓴다 ---
+    // "perception" = 인지 모듈 물체만 판정(노드 기본값, 12-22). 결과가 없거나 오래되면 미상 → 정지선에서 출발하지 않는다.
+    std::string road_source = "cloud";    // "cloud" = 점군 군집만 판정(트래커 차량은 cars_shadow 에 기록만)
+                                          // "union" = 점군 ∪ 트래커. 트래커는 정지만 더한다(출발 판단의 하한은 점군)
+    double trk_track_timeout_s = 1.0;     // 트래커 id 가 이 시간 안 보이면 이력 삭제(같은 id 간격 p99 0.4~0.5 s 실측)
+    // 순간이동(id 재사용·연관 오류) 판정: 예측 위치(직전 + 도로 방향 속도·dt) 대비 잔차 > trk_gate_m 이면 이력을 비운다.
+    // 속도가 아직 없으면(첫 샘플들) 허용 이동 = max(trk_gate_m, trk_max_speed·dt).
+    double trk_gate_m = 2.5;
+    double trk_max_speed = 20.0;          // [m/s]
   };
   // 차도 좌표계: o = 경로의 폴리곤 진입점, dir = 그 지점 경로 방향. u = 경로 방향(차도 폭), v = 왼쪽 + (도로 방향).
   struct RoadFrame {
@@ -156,6 +197,7 @@ public:
     // CROSSING 에서만: 차가 경로 띠를 지나는 시간 구간 [t_in, t_out] [s] 과 판정
     double t_in = 0.0, t_out = 0.0;
     std::string act;      // "stop" 정지 대상 | "go" 이미 차로 안 → 주행 | "clear" 충돌 예상 없음 | "" 미판정
+    std::string src = "cloud";   // "cloud" 점군 군집 | "trk" 트래커
   };
 
   struct Polygon {
@@ -179,10 +221,16 @@ public:
     double road_t = -1.0;
     std::string road_unknown;
     int signal = 0;                       // 신호등(신선한 것만): 0 = 인식 못함, 1 = 빨강, 2 = 노랑, 3 = 초록
+    // 트래커 물체(GEN-1826). obj_frames = 지난 틱 이후 새로 받은 프레임(시각 오름차순).
+    // obj_state: "off" = 입력 없음(기본) | "" = 신선 | 그 밖 = 미상 사유("never", "stale 1.2s", "publishers 2" ...) → 이력을 비운다
+    std::vector<xw::ObjFrame> obj_frames;
+    std::string obj_state = "off";
+    std::string depart_block;             // 비어 있지 않으면 정지선에서 출발하지 않는 사유(주행 환경 불안전)
   };
   struct Output {
     State state = State::NONE;
     bool hold = false;                    // 정지 명령 유지
+    bool before_road = false;           // 접근 중이거나, 출발했지만 아직 차도에 들어서지 않음 — 이때는 환경·사람 정지를 그대로 건다
     std::optional<double> speed_cap;      // APPROACH/CROSSING 최고 속도
     bool assist = false;                  // 이번 틱 assist 요청 발행
     std::string assist_msg;
@@ -201,6 +249,11 @@ public:
     bool yield = false;                   // CROSSING 중 접근 차량 때문에 정지
     double yield_s = 0.0;
     std::string signal = "none";          // "none" | "red" | "yellow" | "green"
+    std::string road_src = "cloud";       // 판정에 쓴 차량 소스: "perception" | "cloud" | "union"
+    std::string trk = "off";              // 트래커 입력: "off" | "ok" | "unknown: <사유>"
+    int trk_tracks = 0;                   // 차도 띠 안에서 추적 중인 트래커 id 수
+    int trk_coast = 0;                    // 이번 틱 프레임의 비측정(코스팅) 물체 수 — 띠 판정 전, 판정에 안 씀
+    std::vector<Car> cars_shadow;         // road_source=cloud 일 때 트래커가 확정한 차량(판정에 안 씀, 기록용)
   };
 
   CrosswalkMonitor() = default;
@@ -212,7 +265,7 @@ public:
   // semantic layer 의 crosswalk 폴리곤 교체. 추적 중이던 폴리곤이 사라지면 NONE 으로.
   void setPolygons(std::vector<Polygon> polys);
   const std::vector<Polygon>& polygons() const { return polys_; }
-  // 폴리곤 기반 로직이 맡는가(enable 이고 폴리곤이 있음). false 면 트리는 zone 기반 PauseBeforeEntry 로 간다.
+  // 폴리곤 기반 로직이 맡는가(enable 이고 폴리곤이 있음). false 면 횡단보도 가지는 동작하지 않는다.
   bool active() const { return p_.enable && !polys_.empty(); }
 
   // 경로 갱신: 상태·재트리거 금지 목록을 지운다.
@@ -236,6 +289,8 @@ public:
   // 차도 감시 띠(APPROACH 부터). 호스트는 inRoadWatch(p, 여유) 인 점만 모아 Input.road_pts 로 넘긴다.
   std::optional<RoadFrame> roadWatch() const;
   bool inRoadWatch(const xw::Pt& p, double slack = 0.0) const;
+  // 축별 여유: slack_u = 차도 폭(경로 방향) 경계, slack_v = 도로 방향 경계
+  bool inRoadWatch(const xw::Pt& p, double slack_u, double slack_v) const;
 
   static const char* stateName(State s);
   // /bt/crosswalk_state JSON (계약 4절 필드)
@@ -261,9 +316,23 @@ private:
     double last_t = 0.0;
     int hazard_hits = 0;
   };
+  // 트래커 id 별 이력(고정 프레임 위치). 도로 방향 속도 = 고정 프레임 위치를 도로 방향(v)으로 투영한 값의 최소제곱 기울기.
+  struct TrkTrack {
+    unsigned id = 0;
+    int cls = 0;
+    struct Sample { double t, xf, yf; };
+    std::deque<Sample> hist;
+    double u = 0.0, v = 0.0, l = 0.0, w = 0.0;   // 최근 중심의 차도 좌표·크기
+    int mode = 0;
+    double vel = 0.0;
+    bool vel_ok = false;
+    double last_t = 0.0;
+    int hazard_hits = 0;
+  };
   void setRoad(const Candidate& c);
   void clearRoad();
   void updateRoad(const Input& in);
+  void updateTrk(const Input& in);    // 트래커 물체 → trk_cars_ (점군 경로와 같은 판정 규칙)
   std::string carsText() const;
   bool assessCars(const Input& in);   // CROSSING: 차마다 act 를 채우고 정지 대상이 있으면 true
   std::optional<Candidate> findCandidate(const Input& in, int only_idx) const;
@@ -279,6 +348,7 @@ private:
   std::optional<double> still_t_;       // STOPPED 중 |v| < eps 가 처음 된 시각
   bool speed_fallback_logged_ = false;
   std::optional<double> clear_since_;
+  double last_update_t_ = -1e9;
   std::optional<double> last_assist_t_;
   bool entered_ = false;
   std::optional<xw::Crossing> exit_;    // CROSSING 진출 기준점
@@ -288,6 +358,11 @@ private:
   int next_track_id_ = 1;
   double road_last_t_ = -1.0;
   bool road_known_ = false;
+  std::map<unsigned, TrkTrack> trk_;
+  std::vector<Car> trk_cars_;
+  double trk_last_t_ = -1.0;
+  bool trk_known_ = false;
+  uint64_t trk_session_ = 0;
   bool yield_ = false;
   double yield_t_ = 0.0;
   std::optional<double> yield_clear_since_;

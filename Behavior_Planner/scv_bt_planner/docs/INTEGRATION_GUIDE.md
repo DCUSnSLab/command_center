@@ -1,6 +1,6 @@
 # scv_bt_planner 통합 가이드 (팀원용)
 
-2026-10-15 기준, main 9cb6889 이후. 질문은 PR #23·#24·#25 스레드 또는 Park 에게.
+2026-12-22 구성 기준. 질문은 PR #23·#24·#25 스레드 또는 Park 에게.
 
 BT 행동 플래너는 **기존 simple_behavior_planner 와 같은 입출력 계약** 위에서 "다음 행동" 결정만 BehaviorTree.CPP v4 트리로 바꾼 것입니다.
 **기본값은 전부 현행 유지**(simple BP 기동, BT 미기동)라 아무것도 하지 않으면 동작이 바뀌지 않습니다.
@@ -10,13 +10,13 @@ BT 행동 플래너는 **기존 simple_behavior_planner 와 같은 입출력 계
 | 항목 | 내용 |
 |---|---|
 | 패키지 | `Behavior_Planner/scv_bt_planner` (C++17, ament_cmake) |
-| 외부 의존 | `behaviortree_cpp` 4.x (`sudo apt install ros-humble-behaviortree-cpp`, 4.10 확인) · `hunter_msgs`(SCV 슈퍼프로젝트 `src/vehicle/hunter_ros2`) |
+| 외부 의존 | `behaviortree_cpp` 4.x (`sudo apt install ros-humble-behaviortree-cpp`, 4.10 확인) · `hunter_msgs`(SCV 슈퍼프로젝트 `src/vehicle/hunter_ros2`) · `tracking_msgs`(SCV_Perception) |
 | 의존 없을 때 | CMake 가 경고 후 **패키지를 건너뜀** — 나머지 빌드·기본 런치 영향 없음 |
 | 켜는 방법 | 런치 인자 `behavior_planner:=simple|bt|shadow` (`scv_system.launch.py`, `field_drive.launch.py`) |
-| 입력 | `/planned_path_detailed`(PlannedPath), 위치(`/odom` 또는 `/odometry/global`), `/goal_status`, `/hunter_status`, `/emergency_stop`, `/stop_flag`, `/map_provider_node/utm`(datum), `/costmap`(합류 통행성) |
+| 입력 | `/planned_path_detailed`(PlannedPath), 위치(`/odom` 또는 `/odometry/global`), `/goal_status`, `/hunter_status`, `/emergency_stop`, `/stop_flag`, `/map_provider_node/utm`(datum), `/costmap`(합류 통행성·앞쪽 폭), `/velodyne_points`, GPS·라이다 위치 추정 상태, `/map_provider_node/semantic`(횡단보도), `/tracked_objects_3d`(인지 모듈의 차량·사람) |
 | 출력(active) | `/multiple_waypoints` 또는 `/target_waypoints`, `/mppi_update_params`, `/pause_command`, `/behavior_status`, `/blocked_assist_request`, `/behavior/localization_hint` — simple BP 와 동일 토픽 |
 | 출력(shadow) | 위 토픽에 `/bt/` 접두. 명령 없음 |
-| 항상 | `/bt/behavior` — 결정이 바뀔 때마다 `행동|에스컬레이션|목표노드|zone=..` |
+| 항상 | `/bt/behavior` — 결정이 바뀔 때마다 `행동|에스컬레이션|목표노드`. `/bt/situation` — 환경·사람 판단 근거(JSON) |
 | 기록 | `bt_log_file:=auto` → `~/.ros/btlog/bt_<시각>.btlog` (틱 단위 전이, `test/tools/btlog_to_csv.py` 로 CSV) |
 
 ## 2. 설치·빌드
@@ -34,11 +34,10 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 1. **shadow 로 먼저** — simple 이 주행하고 BT 는 결정만 방송. 실차 위험 0.
    ```
    ros2 launch command_center_launch scv_system.launch.py behavior_planner:=shadow bt_log_file:=auto
-   ros2 bag record /bt/behavior /behavior_status /bt/behavior_status /bt/mppi_update_params /mppi_update_params \
+   ros2 bag record /bt/behavior /bt/situation /bt/crosswalk_state /tracked_objects_3d /behavior_status /bt/behavior_status /bt/mppi_update_params /mppi_update_params \
                    /bt/multiple_waypoints /multiple_waypoints /goal_status /odometry/global /hunter_status
    ```
-   `/bt/behavior_status` 와 `/behavior_status`, `/bt/multiple_waypoints` 와 `/multiple_waypoints` 가 같은 시각에 같은 값이면 동등.
-   (bag 137 재생 기준: 전이 34건 순서 동일, 시각 차 ≤0.07 s, 목표 일치 99.7 %.)
+   결정 동등성은 목표가 아니므로 simple 과 다를 수 있다. `/bt/situation`·`/bt/crosswalk_state` 의 판단이 실제 상황과 맞는지 본다.
 2. **bt 로 전환** — `behavior_planner:=bt`. simple 은 뜨지 않고 BT 가 기존 토픽으로 명령.
 3. 문제 시 인자만 빼면 즉시 현행으로 복귀(코드 변경 불필요).
 
@@ -47,21 +46,26 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 ## 4. 결정 구조 (수정할 때 알아야 할 것)
 
 - 트리: `behavior_trees/scv_behavior.xml`. **모든 노드가 즉시 SUCCESS/FAILURE** 를 돌려주는 결정 트리이고 20 Hz 마다 루트부터 다시 평가합니다. RUNNING 을 쓰지 않으므로 상태(에스컬레이션 타이머·pause 발동·발행 이력)는 `Context`(`bt_nodes.hpp`)에 둡니다.
-- 순서(2026-12-21 개편): SafetyGuards(비상정지→Stop) → SelfDiagnosis(차량 하드웨어 이상→Hold) → MissionReady → BehaviorSelector(BlockedEscalation[SelectBehavior]) → RefreshWaypoints. 그래프 노드 유형(node_type)은 읽지 않는다.
-- SelectBehavior(Fallback): Crosswalk(CrosswalkStop→CrosswalkActive→Drive crosswalk) → CrosswalkZone(ZoneIs crosswalk→PauseBeforeEntry→Drive crosswalk) → ZoneIs shared_road/gps_denied/road → 기본 Drive(sidewalk, 경로 단순 추종). 후진·회전 가지는 없다.
-- 횡단보도(4-1절): semantic crosswalk 폴리곤이 있으면 `CrosswalkStop` 이 맡고(SUCCESS), 없으면 FAILURE 로 다음 가지(zone pause).
+- 순서: SafetyGuards(비상정지→Stop) → SelfDiagnosis(차량 하드웨어 이상→Hold) → MissionReady → BehaviorSelector(BlockedEscalation[SelectBehavior]) → RefreshWaypoints.
+- SelectBehavior(Fallback, 위에서부터 처음 맞는 하나): Crosswalk → EnvironmentUnsafe → PersonOncoming → OvertakePerson(판단 기록만, 항상 FAILURE) → PersonFollow → FollowPath. 조건·동작 표는 README "행동 선택" 절.
+- EnvironmentUnsafe·PersonOncoming·PersonFollow 는 공통 노드 `SafetyLimit` 이 환경·사람 제한을 함께 적용한다(가장 낮은 상한, 사람 앞 정지 포함). 가지 순서를 바꿔도 사람 앞 정지는 유지된다.
+- graph 지도에서는 노드 위치·연결만 읽는다. 노드 유형(node_type)과 구역(zone)은 쓰지 않는다. 런치 인자 `map_file_path` 는 호환용으로 받기만 한다.
+- 사람·차량 탐지는 인지 모듈(`/tracked_objects_3d`), 나머지 상황은 이 노드가 직접 판단한다(`situation.{hpp,cpp}`, ROS 무의존).
+- 횡단보도(4-1절): semantic crosswalk 폴리곤이 있을 때만 `CrosswalkStop` 이 동작한다. 폴리곤이 없는 지도에서는 횡단보도 동작이 없다.
+- Hold 중에는 새 MPPIParams 를 보내지 않고 마지막 설정을 유지한다.
 - 그림: `docs/diagrams/bt_2_tree_order.svg`(루트 5단계), `bt_5_behavior_select.svg`(행동 선택).
-- 행동 프로필: `config/behavior_profiles.yaml` = `base`(기본, 경로 단순 추종) × `overlays`(구역). MPPIParams = smppi baseline × base × overlay. `Drive(sidewalk)` 는 overlay 없음. simple BP 와의 결정 동등성은 2026-12-21 부터 목표가 아니다.
-- 구역(Zone): graph.json 의 `Node.Zone`(`sidewalk|road|crosswalk|shared_road|gps_denied`). 없으면 sidewalk. 전달은 토픽으로: map_provider 가 `MapNode.zone` 에 실어 발행 → path_planner 가 경로 노드에 그대로 복사 → BT 는 `PlannedPath.path_data.nodes[].zone` 을 읽는다. **SCV_MapManager 의 `map_interfaces`(MapNode `zone` 필드, 브랜치 `feature/mapnode-zone_park`) 와 함께 빌드해야 한다.** 번들 graph.json 에 Zone 이 없으면 빈 값으로 와서 종전과 같은 동등성 모드. 모르는 값은 경고 후 sidewalk. `map_file_path`(파일 직접 읽기)는 하위 호환용으로 남겨 두었고, 경로 노드에 zone 이 없을 때만 참조한다.
+- 행동 프로필: `config/behavior_profiles.yaml` = `base`(기본, 경로 단순 추종) × `overlays`(행동별). MPPIParams = smppi baseline × base × overlay. `Drive(sidewalk)` 는 overlay 없음.
 
 ### 4-1. 횡단보도 (2026-11-27)
 
 | 항목 | 내용 |
 |---|---|
-| 켜지는 조건 | `crosswalk.enable`(기본 true) AND `/map_provider_node/semantic` 에 `class_name=="crosswalk"` 폴리곤이 있음. 아니면 무동작 → zone pause(동등성) |
-| 상태기 | NONE →(정지선 ≤ 6 m) APPROACH(≤0.5 m/s) →(≤0.3 m·지나침) STOPPED(정지) →(물리 정지 |v|<0.05 후 ≥2 s, 비어 있음 1.5 s 연속; 속도 미상이면 명령 시점부터) CROSSING(≤0.5 m/s) →(폴리곤 밖 1 m) NONE. 30 s 넘게 막히면 정지 유지 + assist(15 s 반복), CREEP 없음 |
+| 켜지는 조건 | `crosswalk.enable`(기본 true) AND `/map_provider_node/semantic` 에 `class_name=="crosswalk"` 폴리곤이 있음. 아니면 무동작 |
+| 상태기 | NONE →(정지선 ≤ 6 m) APPROACH(≤0.5 m/s) →(≤0.3 m·지나침) STOPPED(정지) →(물리 정지 |v|<0.05 후 ≥2 s, 출발 가능 1.5 s 연속; 속도 미상이면 명령 시점부터) CROSSING(≤1.0 m/s) →(폴리곤 밖 1 m) NONE. 30 s 넘게 막히면 정지 유지 + assist(15 s 반복), CREEP 없음 |
+| 차 확인 | `crosswalk.vehicle.source`: `perception`(기본, `/tracked_objects_3d`) / `cloud`(자체 라이다 추적) / `union`(합침), 뒤 둘은 비교용. 결과가 없거나 1.0 s 넘게 오래되면 출발하지 않고 assist. 건너는 중 끊기면 차 없음으로 보고 계속 건넌다 |
+| 출발 보류 | 라이다가 끊기거나 위치를 믿기 어려우면 정지선에서 출발하지 않는다 |
 | 정지 방법 | `/pause_command` 0.6 s 를 0.2 s 마다 재발행(smppi pause 연장). `/emergency_stop` 은 쓰지 않음. 정지 중 정체 에스컬레이션 정지(`crosswalk_hold`) |
-| 점유 | `crosswalk.occupancy_source`: `pointcloud`(기본 원시 `/velodyne_points` + 국소 지면 위 0.3~2.2 m 높이 필터) / `costmap`(`/costmap`, 셀 ≥ 100) / `none`. 폴리곤+0.5 m 안 ≥ 3. 오래된(>1 s) 입력, costmap 커버리지 < `occupancy_min_coverage`(0.9), 점군 최원점 > `cloud_max_range_m`(20) = 미상 → 비어 있지 않음(사유 JSON `occ_unknown`·assist 문구) |
+| 점유(`wait_pedestrians: true` 일 때 출발 조건) | `crosswalk.occupancy_source`: `pointcloud`(기본 원시 `/velodyne_points` + 국소 지면 위 0.3~2.2 m 높이 필터) / `costmap`(`/costmap`, 셀 ≥ 100) / `none`. 폴리곤+0.5 m 안 ≥ 3. 오래된(>1 s) 입력, costmap 커버리지 < `occupancy_min_coverage`(0.9), 점군 최원점 > `cloud_max_range_m`(20) = 미상 → 비어 있지 않음(사유 JSON `occ_unknown`·assist 문구) |
 | 검출 | `/pcdet/detections` TEXT `"<Class> <id>"`, Pedestrian·Cyclist, 폴리곤+2 m 안, 0.5 s 이내. `crosswalk.use_detections` |
 | 비전(주 판정) | `scripts/xw_vision_fusion.py`: `/yolo/detections`(YOLO 사람 박스) + 박스 안 `/velodyne_points` 투영 거리 → `/xw/vision/detections`(같은 TEXT 형식). 신선(0.5 s)하면 camera_link 기준 80°·0.5~15 m 부채꼴 안 라이다 점유 제외, 밖·끊김은 라이다 백업. `crosswalk.vision.*` |
 | 상태 토픽 | `/bt/crosswalk_state` JSON `{"state","poly_id","dist_to_stop","occ_points","occ_unknown","vision","peds","stopped_s","still_s"}` (모드 무관) |
@@ -86,13 +90,14 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 | 하고 싶은 것 | 손댈 곳 |
 |---|---|
 | 새 조건/행동 노드 | `bt_nodes.hpp/.cpp` 에 클래스 추가 → `registerScvNodes()` 등록 → XML 에 배치. 즉시 SUCCESS/FAILURE 만 반환할 것 |
-| 구역별 속도·가중치 | `behavior_profiles.yaml` `overlays` 값 (코드 변경 없음, 재빌드만) |
+| 행동별 속도·가중치 | `behavior_profiles.yaml` `overlays` 값 (코드 변경 없음, 재빌드만) |
+| 환경·사람 판단 기준 | `config/bt_planner_params.yaml`, 판정 `situation.{hpp,cpp}` |
 | 기본 프로필 | `behavior_profiles.yaml` `base` (노드 유형별 프로필은 없다) |
 | 에스컬레이션 시간 | `config/bt_planner_params.yaml` `blocked.*` (detect 4 s → wait 12 s → creep 10 s → assist 15 s 반복) |
 | 차량 자가 진단 | `config/bt_planner_params.yaml` `self_diag.*` (오류 비트 마스크·배터리 하한·수신 끊김 시간), 판정 `self_diagnosis.hpp` |
 | 트리 편집 | Groot2 로 XML 편집 가능(노드 모델은 `registerScvNodes` 의 포트 정의) |
 
-변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest 6 바이너리 77건 — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
+변경 뒤 확인 순서: `colcon test --packages-select scv_bt_planner`(gtest — `test_behavior_tree` 가 실제 XML 을 로드해 결정 순서·포트 값·에스컬레이션을 틱 단위로 확인하고 틱 비용 `[BENCH]` 를 찍는다) → `test/tools/shadow_smoke.py` → bag 재생 `test/tools/run_replay_compare.sh` → 챔버(Gazebo) `test/tools/chamber/`.
 
 ## 6. 검증 도구
 
@@ -107,8 +112,8 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 
 ## 7. 알려진 제약·미구현
 
-1. Zone 은 map_provider → path_planner → PlannedPath 로 전달된다(4절). 번들에 Zone 을 넣는 도구는 SCV_MapManager `ros2 run map_generator graph_zones --bundle ~/scv_maps/<map_id> [--set ID=zone …] --write`(dry-run 기본; 음영 게이트→gps_denied, semantic crosswalk 폴리곤→crosswalk 자동, 나머지 수동). **차량 운용 번들에는 아직 적용 전** — 횡단보도·도로 구간 노드 ID 를 정해 적용해야 구역 행동이 켜진다. 차량 워크스페이스는 SCV_MapManager 의 `zone` 필드 포함 버전으로 `map_interfaces` 를 다시 빌드해야 한다(의존 패키지 전체 재빌드). 챔버(V100 Pod)에서는 10/19 경로 전달·구역 행동(crosswalk pause, shared_road 감속)을 확인했다.
-2. 인지 입력 미사용: 장애물·구덩이는 코스트맵을 통해 SMPPI 가 피하고, BT 는 막힘 에스컬레이션만 담당. 위험 코스 통과 여부는 perception 품질에 좌우됨(10/08 Pod: 차량 perception 으로는 simple·bt 모두 S1 구덩이 실패).
+1. 횡단보도의 차 확인과 사람 가지는 인지 모듈(`/tracked_objects_3d`)에 달려 있다. 이 토픽이 없으면 정지선에서 출발하지 않고, 사람 가지는 동작하지 않는다. 추적 속도의 정확도는 실차에서 아직 확인하지 않았다.
+2. 장애물·구덩이는 코스트맵을 통해 SMPPI 가 피하고, BT 는 폭이 좁을 때 감속과 막힘 에스컬레이션을 맡는다. 앞사람 추월은 판단만 기록한다.
 3. 미이식: probe far_wall 분류, 후진(node_type 을 읽지 않으므로 후진 구간 없음), traffic_light 정지.
 4. 위험 경유점 재배치(`AvoidHazardWaypoints`)는 2026-12-21 에 제거했다 — 장애물 회피는 코스트맵·SMPPI 몫이다.
 5. simple BP 의 `join_frame_fix`(기본 false)는 합류 프레임 결함 수정 스위치 — 팀 결정 전까지 끔.

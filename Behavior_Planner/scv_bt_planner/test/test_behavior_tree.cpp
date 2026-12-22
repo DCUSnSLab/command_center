@@ -1,6 +1,6 @@
 // 트리 수준 결정 시험 — 실제 XML(behavior_trees/scv_behavior.xml) 을 로드해 Context 입력 → 틱 → 출력을 확인한다.
 // ROS 없이 돈다. 노드 단위 시험(path_manager·blocked_wait·profiles)이 못 보는 것: 노드 순서(안전 가드 → 임무 준비 →
-// 회전 > 구역 > 보도 기본), 포트 값(min_deg 35 / window_m 6 / crosswalk pause 2 s), 데코레이터 결합.
+// 횡단보도 > 환경 > 사람 > 기본), 데코레이터 결합.
 // 마지막 시험은 틱 비용(µs·heap 할당 수) 벤치마크 — 최적화 회귀 지표.
 #include <gtest/gtest.h>
 
@@ -67,14 +67,12 @@ bool has(const std::vector<std::string>& v, const std::string& s)
 
 struct Fixture {
   Context ctx;
-  ZoneTable zones;
   Profiles profiles;
   BT::BehaviorTreeFactory factory;
   BT::Tree tree;
 
   Fixture()
   {
-    ctx.zones = &zones;
     ctx.profiles = &profiles;
     registerScvNodes(factory, ctx);
     tree = factory.createTreeFromFile(std::string(BT_TREE_DIR) + "/scv_behavior.xml");
@@ -92,6 +90,7 @@ struct Fixture {
   {
     ctx.now = now;
     ctx.resetTick();
+    ctx.assessSituation();
     return tree.tickOnce();
   }
 };
@@ -141,7 +140,6 @@ TEST(Tree, StraightFollowsPath)
   EXPECT_TRUE(f.ctx.overlay.empty()) << "기본 = 오버레이 없음(경로 단순 추종)";
   ASSERT_TRUE(f.ctx.localization_hint.has_value());
   EXPECT_EQ(*f.ctx.localization_hint, "gps");
-  EXPECT_EQ(f.ctx.zone(), "sidewalk");
   EXPECT_TRUE(f.ctx.pause_requests.empty());
   EXPECT_FALSE(f.ctx.need_publish_waypoints);
 }
@@ -261,93 +259,97 @@ TEST(SelfDiag, RulesAndMasks)
   EXPECT_TRUE(d.evaluate(99.0).ok) << "끄면 항상 정상";
 }
 
-TEST(Tree, ZoneFromPathNodeBeatsTableAndDefault)
+// ---- 상황 판단 가지 ---------------------------------------------------------------------------------------
+namespace {
+// 경로(동쪽) 위 사람을 등속으로 0.1 s 마다 넣으며 sec 초 돌린다. 반환 = 마지막 시각
+double walk(Fixture& f, double t0, double sec, double px, double vx, double py = 0.0)
 {
-  // map_provider → path_planner 경로: 구역이 PlannedPath 노드(MapNode.zone)에 실려 온다. 파일 표 없이도 구역 행동이 나오고,
-  // 표와 경로가 다르면 경로 노드 값이 이긴다. 빈 값은 표 → 기본 sidewalk 로 떨어진다.
-  auto zoned = [](const std::string& id, double x, double y, const std::string& z) {
-    PathNode n = node(id, x, y); n.zone = z; return n;
-  };
+  f.ctx.map_origin_utm = std::make_pair(0.0, 0.0);
+  f.ctx.person_in.pose = xw::Pt{0.0, 0.0};
+  f.ctx.person_in.path = f.ctx.mapPath(f.ctx.person_in.pose);
+  f.ctx.person_in.state = "";
+  double t = t0;
+  for (int k = 0; k <= static_cast<int>(sec * 10 + 0.5); ++k) {
+    t = t0 + 0.1 * k;
+    xw::TrackedObj o; o.id = 7; o.cls = xw::OBJ_PEDESTRIAN;
+    o.c = o.cf = {px + vx * 0.1 * k, py};
+    xw::ObjFrame fr; fr.t = t; fr.objs = {o};
+    f.ctx.person_in.frames = {fr};
+    f.tick(t);
+  }
+  return t;
+}
+}  // namespace
+
+TEST(Tree, EnvironmentBranchSlowsOrStops)
+{
+  Fixture f;
+  f.mission(straight(7), 1, 3.0);
+  // 위치를 믿기 어려움(GPS 약함 + 라이다 위치 추정 비정상) → 감속
+  f.ctx.env_in.gps_seen = true; f.ctx.env_in.gps_fix = true; f.ctx.env_in.gps_sigma = 1.5;
+  f.ctx.env_in.lidar_loc_seen = true; f.ctx.env_in.lidar_loc_ok = true;
+  f.tick(100.0); f.tick(101.0);
+  EXPECT_EQ(f.ctx.behavior_name, "sidewalk") << "라이다 위치 추정이 살아 있으면 그대로 주행";
+  EXPECT_EQ(*f.ctx.localization_hint, "pcd_hold") << "GPS 약함 힌트";
+  f.ctx.env_in.lidar_loc_ok = false;
+  f.tick(102.0); f.tick(102.6);
+  EXPECT_EQ(f.ctx.behavior_name, "caution");
+  EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
+  EXPECT_FALSE(f.ctx.situation_hold);
+  // 장애물 센서 끊김 → 정지 유지, 정체 대응 없음
+  f.ctx.env_in.sensor_age = 1.2;
+  f.tick(103.0);
+  EXPECT_TRUE(f.ctx.situation_hold);
+  ASSERT_EQ(f.ctx.pause_requests.size(), 1u);
+  EXPECT_EQ(f.ctx.pause_requests[0].node_id, "situation");
+  double last = 103.0;
+  for (double t = 103.05; t < 130.0; t += 0.05) {
+    f.tick(t);
+    if (!f.ctx.pause_requests.empty()) { EXPECT_LT(t - last, 0.6); last = t; }
+  }
+  EXPECT_EQ(f.ctx.blocked.state(), "NORMAL");
+  // 돌아오면 풀린다
+  f.ctx.env_in.sensor_age = 0.05; f.ctx.env_in.lidar_loc_ok = true;
+  f.tick(130.0); f.tick(131.1);
+  EXPECT_EQ(f.ctx.behavior_name, "sidewalk");
+  EXPECT_FALSE(f.ctx.speed_cap.has_value());
+}
+
+TEST(Tree, PersonBranches)
+{
   {
-    Fixture f;   // 표 없음(zones 비어 있음) + 경로 zone
-    f.mission({zoned("Z0", 0, 0, ""), zoned("Z1", 5, 0, "shared_road"), zoned("Z2", 10, 0, "gps_denied"),
-               zoned("Z3", 15, 0, "")}, 1, 3.0);
-    f.tick();
-    EXPECT_EQ(f.ctx.zone(), "shared_road");
-    EXPECT_EQ(f.ctx.behavior_name, "shared_road");
-    EXPECT_EQ(f.ctx.overlay, "shared_road");
-    f.ctx.path.advanceToNextNode();
-    f.tick(101.0);
-    EXPECT_EQ(f.ctx.zone(), "gps_denied");
-    EXPECT_EQ(f.ctx.behavior_name, "gps_denied");
-    ASSERT_TRUE(f.ctx.localization_hint.has_value());
-    EXPECT_EQ(*f.ctx.localization_hint, "pcd_hold") << "gps_denied 구역은 PCD 위치추정 힌트";
-    f.ctx.path.advanceToNextNode();
-    f.tick(102.0);
-    EXPECT_EQ(f.ctx.zone(), "sidewalk") << "zone 빈 노드 + 표 없음 → 기본값";
-    EXPECT_EQ(f.ctx.behavior_name, "sidewalk");
+    Fixture f; f.mission(straight(7), 1, 3.0);
+    walk(f, 100.0, 1.0, 8.0, -1.0);
+    EXPECT_EQ(f.ctx.behavior_name, "yield_person");
+    EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
+    EXPECT_FALSE(f.ctx.situation_hold);
+    walk(f, 101.1, 5.0, 6.9, -1.0);   // 1.9 m 까지(앞끝에서 1.3 m)
+    EXPECT_TRUE(f.ctx.situation_hold);
+    EXPECT_FALSE(f.ctx.shouldBeMoving());
   }
   {
-    Fixture f;   // 표(N0002=road) 와 경로(N0002=crosswalk) 가 다르면 경로 노드가 이긴다; 경로 zone 이 비면 표(N0003=crosswalk)
-    ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-    f.mission({node("N0001", 0, 0), zoned("N0002", 5, 0, "crosswalk"), node("N0003", 10, 0)}, 1, 7.0);
-    f.tick();
-    EXPECT_EQ(f.ctx.zone(), "crosswalk");
-    EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
-    f.ctx.path.advanceToNextNode();
-    f.tick(101.0);
-    EXPECT_EQ(f.ctx.zone(), "crosswalk") << "경로 zone 없음 → 파일 표 값";
+    Fixture f; f.mission(straight(7), 1, 3.0);
+    walk(f, 100.0, 1.0, 2.6, 0.5);
+    EXPECT_EQ(f.ctx.behavior_name, "follow_person");
+    EXPECT_FALSE(f.ctx.situation_hold);
+    EXPECT_NEAR(*f.ctx.speed_cap, 0.70, 0.06);   // 식의 값 0.5 + 0.5·(2.5 − 2.0) = 0.75 를 뒤늦게 따라 오르는 중
+  }
+  {
+    Fixture f; f.mission(straight(7), 1, 3.0);
+    walk(f, 100.0, 1.0, 5.0, -1.0, 2.0);
+    EXPECT_EQ(f.ctx.behavior_name, "sidewalk") << "경로 밖 사람";
   }
 }
 
-TEST(Tree, ZoneOverlaysAndCrosswalkPause)
+TEST(Tree, PersonStopSurvivesEnvironmentBranch)
 {
-  // test/data/graph_zones.json: N0002 road, N0003 crosswalk, N0004 gps_denied (N0001 미지정 → sidewalk)
-  const std::vector<PathNode> zoned{node("N0001", 0, 0), node("N0002", 5, 0), node("N0003", 10, 0),
-                                    node("N0004", 10, 5, 90.0)};
-  {
-    Fixture f;
-    ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-    f.mission(zoned, 1, 3.0);
-    f.tick();
-    EXPECT_EQ(f.ctx.zone(), "road");
-    EXPECT_EQ(f.ctx.behavior_name, "road");
-    EXPECT_EQ(f.ctx.overlay, "road");
-    EXPECT_EQ(*f.ctx.localization_hint, "gps");
-    EXPECT_TRUE(f.ctx.pause_requests.empty());
-  }
-  {
-    // 횡단보도 구역 노드가 목표(그 노드에서 90° 꺾이지만 회전 행동은 없다) → crosswalk 프로필 + 진입 전 정지
-    Fixture f;
-    ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-    f.mission(zoned, 2, 3.0);
-    f.tick(100.0);
-    EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
-    EXPECT_TRUE(f.ctx.pause_requests.empty()) << "pause_trigger_distance(0.8) 밖";
-    f.ctx.goal_distance = 0.5;
-    f.tick(101.0);
-    ASSERT_EQ(f.ctx.pause_requests.size(), 1u);
-    EXPECT_DOUBLE_EQ(f.ctx.pause_requests[0].duration, 2.0);
-    EXPECT_EQ(f.ctx.pause_requests[0].node_id, "N0003");
-    EXPECT_DOUBLE_EQ(f.ctx.pause_until, 101.0 + 2.0 + 1.0);
-    EXPECT_FALSE(f.ctx.shouldBeMoving()) << "pause 중엔 정체로 보지 않는다";
-    f.tick(101.05);
-    EXPECT_TRUE(f.ctx.pause_requests.empty()) << "노드당 한 번만";
-    // 멀어져도 crosswalk 오버레이 그대로
-    f.ctx.goal_distance = 7.0;
-    f.tick(102.0);
-    EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
-    EXPECT_EQ(f.ctx.overlay, "crosswalk");
-  }
-  {
-    Fixture f;
-    ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-    f.mission(zoned, 3, 3.0);
-    f.tick();
-    EXPECT_EQ(f.ctx.behavior_name, "gps_denied");
-    EXPECT_EQ(*f.ctx.localization_hint, "pcd_hold");
-    EXPECT_EQ(f.ctx.last_selected_zone, "gps_denied");
-  }
+  // 폭이 좁아 환경 가지가 먼저 뽑혀도 마주 오는 사람 앞 정지는 그대로다
+  Fixture f; f.mission(straight(7), 1, 3.0);
+  f.ctx.env_in.free_width = 1.0;
+  walk(f, 100.0, 1.5, 3.4, -1.0);
+  EXPECT_EQ(f.ctx.behavior_name, "caution");
+  EXPECT_TRUE(f.ctx.situation_hold);
+  EXPECT_EQ(f.ctx.limit_reason, "person_close");
 }
 
 TEST(Tree, RefreshWaypointsThresholds)
@@ -422,44 +424,77 @@ void withCrosswalk(Fixture& f, double x)
 }
 }  // namespace
 
-TEST(Tree, CrosswalkNoPolygonKeepsZonePause)
+TEST(Tree, CrosswalkWithoutPolygonDoesNothing)
 {
-  // 폴리곤이 없으면 CrosswalkStop 은 FAILURE → 기존 zone 기반 PauseBeforeEntry 가지로 간다
-  const std::vector<PathNode> zoned{node("N0001", 0, 0), node("N0002", 5, 0), node("N0003", 10, 0),
-                                    node("N0004", 10, 5, 90.0)};
-  Fixture f;
-  ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-  f.mission(zoned, 2, 0.5);
-  f.ctx.map_origin_utm = std::make_pair(0.0, 0.0);
-  f.tick(101.0);
-  ASSERT_EQ(f.ctx.pause_requests.size(), 1u);
-  EXPECT_EQ(f.ctx.pause_requests[0].node_id, "N0003");
-  EXPECT_FALSE(f.ctx.crosswalk_hold);
-  EXPECT_FALSE(f.ctx.speed_cap.has_value());
-  // enable=false 면 폴리곤이 있어도 zone 경로
-  Fixture g;
-  ASSERT_TRUE(g.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-  g.mission(zoned, 2, 0.5);
-  CrosswalkMonitor::Params p; p.enable = false;
-  g.ctx.crosswalk.setParams(p);
-  withCrosswalk(g, 10.9);
-  g.tick(101.0);
-  ASSERT_EQ(g.ctx.pause_requests.size(), 1u);
-  EXPECT_EQ(g.ctx.pause_requests[0].node_id, "N0003");
-  EXPECT_FALSE(g.ctx.crosswalk_hold);
+  for (bool enable : {true, false}) {
+    Fixture f;
+    f.mission(straight(7), 2, 0.5);
+    f.ctx.map_origin_utm = std::make_pair(0.0, 0.0);
+    CrosswalkMonitor::Params p; p.enable = enable;
+    f.ctx.crosswalk.setParams(p);
+    if (!enable) withCrosswalk(f, 10.9);   // 끄면 폴리곤이 있어도 동작하지 않는다
+    f.tick(101.0);
+    EXPECT_TRUE(f.ctx.pause_requests.empty());
+    EXPECT_FALSE(f.ctx.speed_cap.has_value());
+    EXPECT_EQ(f.ctx.behavior_name, "sidewalk");
+  }
 }
 
-TEST(Tree, CrosswalkPolygonReplacesZonePauseAndHolds)
+TEST(Tree, SafetyLimitAppliesWhileApproachingCrosswalk)
 {
   Fixture f;
-  ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
-  // 경로 노드 N0003 은 zone crosswalk — 폴리곤이 있으면 zone pause 대신 폴리곤 상태기가 맡는다
+  f.mission(straight(7), 2, 3.0);
+  withCrosswalk(f, 7.0);
+  f.tick(100.0);
+  ASSERT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::APPROACH);
+  EXPECT_FALSE(f.ctx.situation_hold);
+  f.ctx.env_in.sensor_age = 2.0;
+  f.tick(100.05);
+  EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
+  EXPECT_TRUE(f.ctx.situation_hold) << "접근 중(인도)에 센서가 끊기면 선다";
+  // 출발했지만 아직 차도 앞
+  Fixture g;
+  g.mission(straight(7), 3, 3.0);
+  withCrosswalk(g, 10.9);
+  g.ctx.crosswalk_in.speed = 0.0;
+  double t = 100.0;
+  while (g.ctx.crosswalk.state() != CrosswalkMonitor::State::CROSSING && t < 110.0) g.tick(t += 0.05);
+  ASSERT_EQ(g.ctx.crosswalk.state(), CrosswalkMonitor::State::CROSSING);
+  g.ctx.env_in.sensor_age = 2.0;
+  g.tick(t += 0.05);
+  EXPECT_TRUE(g.ctx.situation_hold);
+  EXPECT_DOUBLE_EQ(*g.ctx.speed_cap, g.ctx.crosswalk.params().cross_speed);
+}
+
+TEST(Tree, UnsafeEnvironmentBlocksDepartureButNotCrossing)
+{
+  Fixture f;
+  f.mission(straight(7), 3, 3.0);
+  withCrosswalk(f, 10.9);
+  f.ctx.crosswalk_in.speed = 0.0;
+  f.ctx.env_in.sensor_age = 2.0;
+  double t = 100.0;
+  for (; t < 110.0; t += 0.05) f.tick(t);
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::STOPPED) << "센서가 끊기면 출발하지 않는다";
+  f.ctx.env_in.sensor_age = 0.0;
+  for (; t < 113.0; t += 0.05) f.tick(t);
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::CROSSING);
+  f.ctx.crosswalk_in.pose = xw::Pt{13.0, 0.0};
+  f.ctx.env_in.sensor_age = 2.0;
+  f.tick(t);
+  EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
+  EXPECT_FALSE(f.ctx.situation_hold) << "차도 위에서는 서지 않고 마저 건넌다";
+}
+
+TEST(Tree, CrosswalkPolygonStopsAndHolds)
+{
+  Fixture f;
   f.mission({node("N0001", 0, 0), node("N0002", 5, 0), node("N0003", 10, 0), node("S3", 15, 0), node("S4", 20, 0)},
             2, 0.5);
   withCrosswalk(f, 7.0);
   f.tick(100.0);
   EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::APPROACH);
-  EXPECT_TRUE(f.ctx.pause_requests.empty()) << "zone PauseBeforeEntry 는 발동하지 않는다";
+  EXPECT_TRUE(f.ctx.pause_requests.empty());
   ASSERT_TRUE(f.ctx.speed_cap.has_value());
   EXPECT_DOUBLE_EQ(*f.ctx.speed_cap, 0.5);
   EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
@@ -656,7 +691,6 @@ TEST(Tree, StatusLossWhileCrossingHoldsAfterCrossing)
 TEST(Tree, TickCostBenchmark)
 {
   Fixture f;
-  ASSERT_TRUE(f.zones.loadFromFile(std::string(TEST_DATA_DIR) + "/graph_zones.json"));
   f.mission(bend(90.0, -1), 1, 3.0);
   f.ctx.waypoints_published = true;
   constexpr int N = 20000;

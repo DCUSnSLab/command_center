@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="576pt" height="331.2pt" viewBox="0 0 576 331.2" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="633.6pt" height="360pt" viewBox="0 0 633.6 360" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-21T17:57:49.429505</dc:date>
+    <dc:date>2026-12-22T22:04:43.722861</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -21,259 +21,262 @@
  </defs>
  <g id="figure_1">
   <g id="patch_1">
-   <path d="M 0 331.2
-L 576 331.2
-L 576 0
-L 0 0
+   <path d="M 0 360 
+L 633.6 360 
+L 633.6 0 
+L 0 0 
 z
 " style="fill: #ffffff"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 24.66 78.419288
-L 149.4 78.419288
-Q 150.4395 78.419288 150.4395 77.211397
-L 150.4395 48.222027
-Q 150.4395 47.014137 149.4 47.014137
-L 24.66 47.014137
-Q 23.6205 47.014137 23.6205 48.222027
-L 23.6205 77.211397
-Q 23.6205 78.419288 24.66 78.419288
+    <path d="M 24.709091 80.546078 
+L 163.8 80.546078 
+Q 164.843182 80.546078 164.843182 79.288727 
+L 164.843182 49.112312 
+Q 164.843182 47.854961 163.8 47.854961 
+L 24.709091 47.854961 
+Q 23.665909 47.854961 23.665909 49.112312 
+L 23.665909 79.288727 
+Q 23.665909 80.546078 24.709091 80.546078 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #ffd9a8; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #cfe8cf; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="patch_3">
-    <path d="M 24.66 118.682301
-L 149.4 118.682301
-Q 150.4395 118.682301 150.4395 117.474411
-L 150.4395 88.485041
-Q 150.4395 87.277151 149.4 87.277151
-L 24.66 87.277151
-Q 23.6205 87.277151 23.6205 88.485041
-L 23.6205 117.474411
-Q 23.6205 118.682301 24.66 118.682301
+    <path d="M 24.709091 122.457766 
+L 163.8 122.457766 
+Q 164.843182 122.457766 164.843182 121.200416 
+L 164.843182 91.024 
+Q 164.843182 89.766649 163.8 89.766649 
+L 24.709091 89.766649 
+Q 23.665909 89.766649 23.665909 91.024 
+L 23.665909 121.200416 
+Q 23.665909 122.457766 24.709091 122.457766 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #ffd9a8; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="patch_4">
-    <path d="M 24.66 158.945315
-L 149.4 158.945315
-Q 150.4395 158.945315 150.4395 157.737425
-L 150.4395 128.748055
-Q 150.4395 127.540164 149.4 127.540164
-L 24.66 127.540164
-Q 23.6205 127.540164 23.6205 128.748055
-L 23.6205 157.737425
-Q 23.6205 158.945315 24.66 158.945315
+    <path d="M 24.709091 164.369455 
+L 163.8 164.369455 
+Q 164.843182 164.369455 164.843182 163.112104 
+L 164.843182 132.935688 
+Q 164.843182 131.678338 163.8 131.678338 
+L 24.709091 131.678338 
+Q 23.665909 131.678338 23.665909 132.935688 
+L 23.665909 163.112104 
+Q 23.665909 164.369455 24.709091 164.369455 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #cfe8cf; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="patch_5">
-    <path d="M 24.66 199.208329
-L 149.4 199.208329
-Q 150.4395 199.208329 150.4395 198.000438
-L 150.4395 169.011068
-Q 150.4395 167.803178 149.4 167.803178
-L 24.66 167.803178
-Q 23.6205 167.803178 23.6205 169.011068
-L 23.6205 198.000438
-Q 23.6205 199.208329 24.66 199.208329
+    <path d="M 24.709091 206.281143 
+L 163.8 206.281143 
+Q 164.843182 206.281143 164.843182 205.023792 
+L 164.843182 174.847377 
+Q 164.843182 173.590026 163.8 173.590026 
+L 24.709091 173.590026 
+Q 23.665909 173.590026 23.665909 174.847377 
+L 23.665909 205.023792 
+Q 23.665909 206.281143 24.709091 206.281143 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #cfe8cf; stroke-dasharray: 3.7,1.6; stroke-dashoffset: 0; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="patch_6">
-    <path d="M 24.66 239.471342
-L 149.4 239.471342
-Q 150.4395 239.471342 150.4395 238.263452
-L 150.4395 209.274082
-Q 150.4395 208.066192 149.4 208.066192
-L 24.66 208.066192
-Q 23.6205 208.066192 23.6205 209.274082
-L 23.6205 238.263452
-Q 23.6205 239.471342 24.66 239.471342
+    <path d="M 24.709091 248.192831 
+L 163.8 248.192831 
+Q 164.843182 248.192831 164.843182 246.935481 
+L 164.843182 216.759065 
+Q 164.843182 215.501714 163.8 215.501714 
+L 24.709091 215.501714 
+Q 23.665909 215.501714 23.665909 216.759065 
+L 23.665909 246.935481 
+Q 23.665909 248.192831 24.709091 248.192831 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #cfe8cf; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="patch_7">
-    <path d="M 24.66 279.734356
-L 149.4 279.734356
-Q 150.4395 279.734356 150.4395 278.526466
-L 150.4395 249.537096
-Q 150.4395 248.329205 149.4 248.329205
-L 24.66 248.329205
-Q 23.6205 248.329205 23.6205 249.537096
-L 23.6205 278.526466
-Q 23.6205 279.734356 24.66 279.734356
+    <path d="M 24.709091 290.104519 
+L 163.8 290.104519 
+Q 164.843182 290.104519 164.843182 288.847169 
+L 164.843182 258.670753 
+Q 164.843182 257.413403 163.8 257.413403 
+L 24.709091 257.413403 
+Q 23.665909 257.413403 23.665909 258.670753 
+L 23.665909 288.847169 
+Q 23.665909 290.104519 24.709091 290.104519 
 z
-" clip-path="url(#pc2ed955159)" style="fill: #cfe8cf; stroke: #000000; stroke-linejoin: miter"/>
+" clip-path="url(#p69f0b4946a)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
    </g>
    <g id="text_1">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="66.516712" transform="rotate(-0 87.03 66.516712)">Crosswalk</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="68.000519" transform="rotate(-0 94.254545 68.000519)">1. Crosswalk</text>
    </g>
    <g id="text_2">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(163.26 61.294994)">횡단보도 폴리곤 상태기가 동작 중</text>
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(163.26 70.294994)">(접근 · 정지선 정지 · 횡단)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 62.778801)">횡단보도 상태기가 동작 중 (semantic 지도)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 72.462238)">차 확인은 인지 모듈 결과</text>
    </g>
    <g id="patch_8">
-    <path d="M 341.97355 62.716712
-Q 352.100615 62.716712 361.109646 62.716712
+    <path d="M 381.390596 64.200519 
+Q 391.561688 64.200519 400.614747 64.200519 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 60.716712
-L 361.109646 62.716712
-L 357.109646 64.716712
+    <path d="M 396.614747 62.200519 
+L 400.614747 64.200519 
+L 396.614747 66.200519 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_3">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="65.870931" transform="rotate(-0 371.16 65.870931)">crosswalk 프로필 + 속도 상한 0.5 m/s</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(410.686364 62.805519)">정지선 정지 → 차 확인 → 횡단</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(410.686364 71.805519)">상한: 접근 0.5, 횡단 1.0 m/s</text>
    </g>
    <g id="patch_9">
-    <path d="M 15.9975 70.755062
-Q 15.9975 82.848781 15.9975 93.824467
+    <path d="M 16.015909 72.489231 
+Q 16.015909 85.157929 16.015909 96.708593 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 17.9975 89.824467
-L 15.9975 93.824467
-L 13.9975 89.824467
+    <path d="M 18.015909 92.708593 
+L 16.015909 96.708593 
+L 14.015909 92.708593 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_4">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="106.779726" transform="rotate(-0 87.03 106.779726)">CrosswalkZone</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="109.912208" transform="rotate(-0 94.254545 109.912208)">2. EnvironmentUnsafe</text>
    </g>
    <g id="text_5">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(163.26 101.899726)">폴리곤 없는 지도에서</text>
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(163.26 110.899726)">목표 노드 구역 = crosswalk</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 104.500645)">라이다 끊김 / GPS와 라이다 위치 추정이</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 114.032208)">모두 나쁨 / 경로 앞 폭 1.4 m 미만</text>
    </g>
    <g id="patch_10">
-    <path d="M 341.97355 102.979726
-Q 352.100615 102.979726 361.109646 102.979726
+    <path d="M 381.390596 106.112208 
+Q 391.561688 106.112208 400.614747 106.112208 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 100.979726
-L 361.109646 102.979726
-L 357.109646 104.979726
+    <path d="M 396.614747 104.112208 
+L 400.614747 106.112208 
+L 396.614747 108.112208 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_6">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="106.399726" transform="rotate(-0 371.16 106.399726)">진입 전 2초 정지 + crosswalk 프로필</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(410.686364 104.766427)">라이다 끊김: 정지</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(410.686364 113.766427)">그 외: 상한 0.5 m/s</text>
    </g>
    <g id="patch_11">
-    <path d="M 15.9975 111.018076
-Q 15.9975 123.111795 15.9975 134.087481
+    <path d="M 16.015909 114.400919 
+Q 16.015909 127.069617 16.015909 138.620281 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 17.9975 130.087481
-L 15.9975 134.087481
-L 13.9975 130.087481
+    <path d="M 18.015909 134.620281 
+L 16.015909 138.620281 
+L 14.015909 134.620281 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_7">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="146.94274" transform="rotate(-0 87.03 146.94274)">ZoneIs shared_road</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="151.173896" transform="rotate(-0 94.254545 151.173896)">3. PersonOncoming</text>
    </g>
    <g id="text_8">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="163.26" y="146.57274" transform="rotate(-0 163.26 146.57274)">목표 노드 구역 = shared_road</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="177.709091" y="151.443896" transform="rotate(-0 177.709091 151.443896)">마주 오는 사람과 가까워지는 중</text>
    </g>
    <g id="patch_12">
-    <path d="M 341.97355 143.24274
-Q 352.100615 143.24274 361.109646 143.24274
+    <path d="M 381.390596 148.023896 
+Q 391.561688 148.023896 400.614747 148.023896 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 141.24274
-L 361.109646 143.24274
-L 357.109646 145.24274
+    <path d="M 396.614747 146.023896 
+L 400.614747 148.023896 
+L 396.614747 150.023896 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_9">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="146.321021" transform="rotate(-0 371.16 146.321021)">shared_road 프로필 (속도 ×0.5)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="410.686364" y="151.128896" transform="rotate(-0 410.686364 151.128896)">상한 0.5 m/s, 간격 1.5 m 미만이면 정지</text>
    </g>
    <g id="patch_13">
-    <path d="M 15.9975 151.281089
-Q 15.9975 163.374809 15.9975 174.350494
+    <path d="M 16.015909 156.312608 
+Q 16.015909 168.981306 16.015909 180.531969 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 17.9975 170.350494
-L 15.9975 174.350494
-L 13.9975 170.350494
+    <path d="M 18.015909 176.531969 
+L 16.015909 180.531969 
+L 14.015909 176.531969 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_10">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="186.655753" transform="rotate(-0 87.03 186.655753)">ZoneIs gps_denied</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="193.735584" transform="rotate(-0 94.254545 193.735584)">4. OvertakePerson</text>
    </g>
    <g id="text_11">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="163.26" y="186.340753" transform="rotate(-0 163.26 186.340753)">목표 노드 구역 = gps_denied</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="177.709091" y="193.355584" transform="rotate(-0 177.709091 193.355584)">앞사람이 더 느리고 추월해도 안전함</text>
    </g>
    <g id="patch_14">
-    <path d="M 341.97355 183.505753
-Q 352.100615 183.505753 361.109646 183.505753
+    <path d="M 381.390596 189.935584 
+Q 391.561688 189.935584 400.614747 189.935584 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 181.505753
-L 361.109646 183.505753
-L 357.109646 185.505753
+    <path d="M 396.614747 187.935584 
+L 400.614747 189.935584 
+L 396.614747 191.935584 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_12">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="186.340753" transform="rotate(-0 371.16 186.340753)">gps_denied 프로필 (속도 ×0.6)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="410.686364" y="193.355584" transform="rotate(-0 410.686364 193.355584)">판단만 기록하고 다음 가지로</text>
    </g>
    <g id="patch_15">
-    <path d="M 15.9975 191.544103
-Q 15.9975 203.637822 15.9975 214.613508
+    <path d="M 16.015909 198.224296 
+Q 16.015909 210.892994 16.015909 222.443658 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 17.9975 210.613508
-L 15.9975 214.613508
-L 13.9975 210.613508
+    <path d="M 18.015909 218.443658 
+L 16.015909 222.443658 
+L 14.015909 218.443658 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_13">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="227.568767" transform="rotate(-0 87.03 227.568767)">ZoneIs road</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="235.647273" transform="rotate(-0 94.254545 235.647273)">5. PersonFollow</text>
    </g>
    <g id="text_14">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="163.26" y="227.188767" transform="rotate(-0 163.26 227.188767)">목표 노드 구역 = road</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="177.709091" y="235.267273" transform="rotate(-0 177.709091 235.267273)">앞에 사람이 있음</text>
    </g>
    <g id="patch_16">
-    <path d="M 341.97355 223.768767
-Q 352.100615 223.768767 361.109646 223.768767
+    <path d="M 381.390596 231.847273 
+Q 391.561688 231.847273 400.614747 231.847273 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 221.768767
-L 361.109646 223.768767
-L 357.109646 225.768767
+    <path d="M 396.614747 229.847273 
+L 400.614747 231.847273 
+L 396.614747 233.847273 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_15">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="226.847048" transform="rotate(-0 371.16 226.847048)">road 프로필 (속도 ×1.25)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="410.686364" y="234.925554" transform="rotate(-0 410.686364 234.925554)">간격 2 m를 두고 속도 맞춤 (최저 0.3 m/s)</text>
    </g>
    <g id="patch_17">
-    <path d="M 15.9975 231.807117
-Q 15.9975 243.900836 15.9975 254.876522
+    <path d="M 16.015909 240.135984 
+Q 16.015909 252.804682 16.015909 264.355346 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 17.9975 250.876522
-L 15.9975 254.876522
-L 13.9975 250.876522
+    <path d="M 18.015909 260.355346 
+L 16.015909 264.355346 
+L 14.015909 260.355346 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_16">
-    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="87.03" y="267.452093" transform="rotate(-0 87.03 267.452093)">FollowPath (기본)</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="94.254545" y="277.179274" transform="rotate(-0 94.254545 277.179274)">6. FollowPath (기본)</text>
    </g>
    <g id="text_17">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="163.26" y="267.451781" transform="rotate(-0 163.26 267.451781)">위 어느 것도 아님</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="177.709091" y="277.178961" transform="rotate(-0 177.709091 277.178961)">위 어느 것도 아님</text>
    </g>
    <g id="patch_18">
-    <path d="M 341.97355 264.031781
-Q 352.100615 264.031781 361.109646 264.031781
+    <path d="M 381.390596 273.758961 
+Q 391.561688 273.758961 400.614747 273.758961 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
-    <path d="M 357.109646 262.031781
-L 361.109646 264.031781
-L 357.109646 266.031781
+    <path d="M 396.614747 271.758961 
+L 400.614747 273.758961 
+L 396.614747 275.758961 
 " style="fill: none; stroke: #000000; stroke-linecap: round"/>
    </g>
    <g id="text_18">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="371.16" y="267.110062" transform="rotate(-0 371.16 267.110062)">전역 경로 단순 추종 (기본 프로필)</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="410.686364" y="276.837242" transform="rotate(-0 410.686364 276.837242)">전역 경로 단순 추종 (기본 프로필)</text>
    </g>
    <g id="text_19">
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; fill: #444444" transform="translate(24.66 304.448883)">고른 행동 위에 정체 대응이 얹힌다: 4초 정체 → 대기 12초 → 서행 0.3 m/s 10초 → 도움 요청.</text>
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; fill: #444444" transform="translate(24.66 313.980445)">횡단보도 정지선 정지 중에는 정체 대응이 돌지 않는다. 후진·회전 가지와 노드 유형(type) 분기는 없다.</text>
+    <text style="font-size: 8.5px; font-family: 'Noto Sans CJK JP'; fill: #444444" transform="translate(24.709091 314.66912)">초록: 인지 모듈 결과(/tracked_objects_3d)를 쓰는 가지. 주황: 계획기가 직접 판단하는 환경 가지. 점선: 기록만.</text>
+    <text style="font-size: 8.5px; font-family: 'Noto Sans CJK JP'; fill: #444444" transform="translate(24.709091 326.765018)">2·3·5 는 환경·사람 제한을 함께 적용한다(가장 낮은 상한, 사람 앞 정지 포함).</text>
+    <text style="font-size: 8.5px; font-family: 'Noto Sans CJK JP'; fill: #444444" transform="translate(24.709091 338.723456)">고른 행동 위에 정체 대응이 얹힌다: 4초 정체 → 대기 12초 → 서행 0.3 m/s 10초 → 도움 요청. 의도된 정지 중에는 돌지 않는다.</text>
    </g>
    <g id="text_20">
-    <text style="font-size: 11px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="288" y="20.48" transform="rotate(-0 288 20.48)">BehaviorSelector — 위에서부터 처음 맞는 가지 하나를 고른다</text>
+    <text style="font-size: 11px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="316.8" y="20.48" transform="rotate(-0 316.8 20.48)">BehaviorSelector — 위에서부터 처음 맞는 가지 하나를 고른다</text>
    </g>
   </g>
  </g>
  <defs>
-  <clipPath id="pc2ed955159">
-   <rect x="10.8" y="26.48" width="554.4" height="293.92"/>
+  <clipPath id="p69f0b4946a">
+   <rect x="10.8" y="26.48" width="612" height="322.72"/>
   </clipPath>
  </defs>
 </svg>

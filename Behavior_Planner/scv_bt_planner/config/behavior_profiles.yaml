@@ -5,7 +5,7 @@
 #
 # 두 층으로 나뉜다.
 #  1) base     : 기본 프로필(전역 경로 단순 추종). 그래프 노드 유형(node_type)별 프로필은 2026-12-21 에 없앴다.
-#  2) overlays : BT 가 고른 구역 행동. base 결과 위에 한 번 더 곱한다.
+#  2) overlays : BT 가 고른 행동. base 결과 위에 한 번 더 곱한다.
 
 smppi_config_path: "package://smppi/config/smppi_params.yaml"
 
@@ -14,15 +14,11 @@ base: { name: forward, code: 1, description: "Path following", multipliers: {}, 
 overlays:
   # sidewalk 는 기본 = 오버레이 없음 (base 그대로).
   sidewalk:    { code: 20, description: "Drive: sidewalk (default)", multipliers: {}, overrides: {} }
-  road:        { code: 21, description: "Drive: road zone",
-                 multipliers: { max_linear_velocity: 1.25, goal_weight: 0.8, xy_goal_tolerance: 1.2 },
-                 overrides: {} }
-  crosswalk:   { code: 22, description: "Drive: crosswalk (pause before entry)",
-                 multipliers: { max_linear_velocity: 0.8, goal_weight: 1.3 },
-                 overrides: {} }
-  shared_road: { code: 23, description: "Drive: shared road (pedestrians)",
-                 multipliers: { max_linear_velocity: 0.5, obstacle_weight: 1.5, lookahead_base_distance: 0.8 },
-                 overrides: {} }
-  gps_denied:  { code: 24, description: "Drive: GPS-denied zone",
-                 multipliers: { max_linear_velocity: 0.6, lookahead_base_distance: 0.7 },
-                 overrides: {} }
+  # 속도는 상한(speed_cap)으로 정한다 — 여기서 배율을 곱하면 충돌 예상 계산의 속도와 실제 속도가 어긋난다.
+  crosswalk:     { code: 22, description: "Drive: crosswalk",
+                   multipliers: { goal_weight: 1.3 }, overrides: {} }
+  caution:       { code: 25, description: "Drive: environment unsafe", multipliers: {}, overrides: {} }
+  yield_person:  { code: 26, description: "Drive: person oncoming",
+                   multipliers: { obstacle_weight: 1.5, lookahead_base_distance: 0.8 }, overrides: {} }
+  follow_person: { code: 27, description: "Drive: follow person",
+                   multipliers: { obstacle_weight: 1.5, lookahead_base_distance: 0.8 }, overrides: {} }

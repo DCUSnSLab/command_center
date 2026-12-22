@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -33,6 +34,7 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -44,6 +46,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
+#include <tracking_msgs/msg/detected_object_array.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "scv_bt_planner/bt_nodes.hpp"
@@ -69,8 +72,8 @@ public:
     tick_period_ = 1.0 / hz;
     tick_stats_sec_ = get_parameter("tick_stats_sec").as_double();
     timer_ = create_wall_timer(std::chrono::duration<double>(tick_period_), [this] { onTick(); });
-    RCLCPP_INFO(get_logger(), "[BT] mode=%s prefix='%s' tree=%s zones=%zu/%zu profiles=%zu+%zu",
-                mode_.c_str(), prefix_.c_str(), tree_file_.c_str(), zones_.size(), zones_.nodeCount(),
+    RCLCPP_INFO(get_logger(), "[BT] mode=%s prefix='%s' tree=%s profiles=%zu+%zu",
+                mode_.c_str(), prefix_.c_str(), tree_file_.c_str(),
                 size_t{1}, profiles_.overlayCount());
   }
 
@@ -82,7 +85,7 @@ private:
     declare_parameter("tick_hz", 20.0);
     declare_parameter("tree_file", "");
     declare_parameter("profiles_file", "");
-    declare_parameter("map_file_path", "");
+    declare_parameter("map_file_path", "");   // 쓰지 않는다(런치 호환용). 지도 구역은 읽지 않는다
     declare_parameter("current_position_topic", "/odometry/global");
     declare_parameter("planned_path_topic", "/planned_path_detailed");
     declare_parameter("goal_status_topic", "/goal_status");
@@ -99,7 +102,6 @@ private:
     declare_parameter("join_costmap_topic", "/costmap");
     declare_parameter("localization_hint_topic", "/behavior/localization_hint");
     declare_parameter("waypoint_mode", "multiple");
-    declare_parameter("pause_trigger_distance", 0.8);
     declare_parameter("goal_distance_via", 1.6);
     declare_parameter("goal_distance_final", 0.4);
     declare_parameter("join_nearest", false);
@@ -132,13 +134,13 @@ private:
     // 틱 단위 노드 상태 전이 기록(BT.CPP FileLogger2, .btlog — Groot2 재생·btlog_to_csv.py 변환).
     // "" = 끔, "auto" = ~/.ros/btlog/bt_<시각>.btlog, 그 외 = 파일 경로(.btlog 접미 자동)
     declare_parameter("bt_log_file", std::string(""));
+    declareSituationParams();
     declareCrosswalkParams();
 
     mode_ = get_parameter("mode").as_string();
     shadow_ = (mode_ != "active");
     prefix_ = shadow_ ? "/bt" : "";
     waypoint_mode_ = get_parameter("waypoint_mode").as_string();
-    ctx_.pause_trigger_distance = get_parameter("pause_trigger_distance").as_double();
     ctx_.near_goal_hold_off = get_parameter("blocked.near_goal_hold_off").as_double();
     {
       SelfDiagnosis::Params sp;
@@ -173,10 +175,102 @@ private:
     join_pass_radius_ = get_parameter("join_pass_radius_m").as_double();
     realign_on_engage_ = get_parameter("realign_on_engage").as_bool();
     realign_move_m_ = get_parameter("realign_manual_move_m").as_double();
+    loadSituationParams();
     loadCrosswalkParams();
   }
 
-  // 횡단보도(semantic crosswalk 폴리곤) — 공통 설계 계약 v1 3·4절. 폴리곤이 없으면 무동작(기존 zone 경로).
+  // 상황 판단(환경·사람)과 인지 모듈 입력
+  void declareSituationParams()
+  {
+    const EnvironmentMonitor::Params e;
+    const PersonMonitor::Params p;
+    // 인지 모듈 물체(tracking_msgs/DetectedObjectArray) — 횡단보도의 차량 확인과 사람 판단이 함께 쓴다
+    declare_parameter("perception.topic", "/tracked_objects_3d");
+    declare_parameter("perception.fixed_frame", "odom");   // 속도 이력 프레임(map 은 위치 보정으로 튄다)
+    declare_parameter("perception.timeout_s", 1.0);        // stamp 나이. 이보다 오래되면 미상
+    declare_parameter("perception.future_tol_s", 0.2);
+    declare_parameter("env.enable", e.enable);
+    declare_parameter("env.require_sensor", e.require_sensor);
+    declare_parameter("env.sensor_topic", "/velodyne_points");
+    declare_parameter("env.sensor_timeout_s", e.sensor_timeout_s);
+    declare_parameter("env.gps_topic", "/ublox_gps_node/fix");
+    declare_parameter("env.gps_timeout_s", e.gps_timeout_s);
+    declare_parameter("env.gps_sigma_max_m", e.gps_sigma_max_m);
+    declare_parameter("env.lidar_loc_topic", "/lio_sam_localization/state");
+    declare_parameter("env.lidar_loc_ok", "Initialized");
+    declare_parameter("env.lidar_loc_timeout_s", e.lidar_loc_timeout_s);
+    declare_parameter("env.min_free_width_m", e.min_free_width_m);
+    declare_parameter("env.width_from_m", 1.0);
+    declare_parameter("env.width_to_m", 4.0);
+    declare_parameter("env.width_scan_half_m", 1.5);
+    declare_parameter("env.costmap_timeout_s", 1.0);
+    declare_parameter("env.person_mask_m", 0.6);
+    declare_parameter("env.slow_speed", e.slow_speed);
+    declare_parameter("env.enter_hold_s", e.enter_hold_s);
+    declare_parameter("env.exit_hold_s", e.exit_hold_s);
+    declare_parameter("person.enable", p.enable);
+    declare_parameter("person.corridor_half_m", p.corridor_half_m);
+    declare_parameter("person.range_m", p.range_m);
+    declare_parameter("person.front_m", p.front_m);
+    declare_parameter("person.walk_speed", p.walk_speed);
+    declare_parameter("person.confirm_s", p.confirm_s);
+    declare_parameter("person.oncoming_range_m", p.oncoming_range_m);
+    declare_parameter("person.oncoming_speed", p.oncoming_speed);
+    declare_parameter("person.stop_gap_m", p.stop_gap_m);
+    declare_parameter("person.resume_gap_m", p.resume_gap_m);
+    declare_parameter("person.stand_wait_s", p.stand_wait_s);
+    declare_parameter("person.follow_range_m", p.follow_range_m);
+    declare_parameter("person.follow_gap_m", p.follow_gap_m);
+    declare_parameter("person.follow_gain", p.follow_gain);
+    declare_parameter("person.follow_min_speed", p.follow_min_speed);
+    declare_parameter("person.overtake.side_offset_m", 0.6);   // 경로 중심에서 이만큼 옆부터
+    declare_parameter("person.overtake.side_width_m", 1.5);    // 이 폭이 비어 있어야 한다
+    declare_parameter("situation_topic", "/bt/situation");     // 모드 무관
+  }
+
+  void loadSituationParams()
+  {
+    auto d = [this](const char* k) { return get_parameter(k).as_double(); };
+    EnvironmentMonitor::Params e;
+    e.enable = get_parameter("env.enable").as_bool();
+    e.require_sensor = get_parameter("env.require_sensor").as_bool();
+    e.sensor_timeout_s = d("env.sensor_timeout_s");
+    e.gps_timeout_s = d("env.gps_timeout_s");
+    e.lidar_loc_timeout_s = d("env.lidar_loc_timeout_s");
+    e.gps_sigma_max_m = d("env.gps_sigma_max_m");
+    e.min_free_width_m = d("env.min_free_width_m");
+    e.slow_speed = d("env.slow_speed");
+    e.enter_hold_s = d("env.enter_hold_s");
+    e.exit_hold_s = d("env.exit_hold_s");
+    ctx_.env.setParams(e);
+    PersonMonitor::Params p;
+    p.enable = get_parameter("person.enable").as_bool();
+    p.corridor_half_m = d("person.corridor_half_m");
+    p.range_m = d("person.range_m");
+    p.front_m = d("person.front_m");
+    p.walk_speed = d("person.walk_speed");
+    p.confirm_s = d("person.confirm_s");
+    p.oncoming_range_m = d("person.oncoming_range_m");
+    p.oncoming_speed = d("person.oncoming_speed");
+    p.stop_gap_m = d("person.stop_gap_m");
+    p.resume_gap_m = d("person.resume_gap_m");
+    p.stand_wait_s = d("person.stand_wait_s");
+    person_mask_ = d("env.person_mask_m");
+    p.follow_range_m = d("person.follow_range_m");
+    p.follow_gap_m = d("person.follow_gap_m");
+    p.follow_gain = d("person.follow_gain");
+    p.follow_min_speed = d("person.follow_min_speed");
+    ctx_.person.setParams(p);
+    obj_fixed_ = get_parameter("perception.fixed_frame").as_string();
+    obj_timeout_ = d("perception.timeout_s");
+    obj_future_tol_ = d("perception.future_tol_s");
+    lidar_loc_ok_ = get_parameter("env.lidar_loc_ok").as_string();
+    width_from_ = d("env.width_from_m"); width_to_ = d("env.width_to_m"); width_half_ = d("env.width_scan_half_m");
+    costmap_timeout_ = d("env.costmap_timeout_s");
+    side_offset_ = d("person.overtake.side_offset_m"); side_width_ = d("person.overtake.side_width_m");
+  }
+
+  // 횡단보도(semantic crosswalk 폴리곤) — 공통 설계 계약 v1 3·4절. 폴리곤이 없으면 무동작.
   void declareCrosswalkParams()
   {
     declare_parameter("crosswalk.enable", true);
@@ -214,6 +308,11 @@ private:
     // 출발 조건(12-08 개정): 차량은 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상 = 차도에서 접근하는 차량.
     declare_parameter("crosswalk.wait_pedestrians", false);       // true = 폴리곤 점유·보행자가 비어야 출발(종전)
     declare_parameter("crosswalk.vehicle.enable", true);
+    // 차량 판정 소스: perception = 인지 모듈 물체(기본) | cloud = 계획기 자체 점군 군집(비교용) | union = 둘 다
+    declare_parameter("crosswalk.vehicle.source", "perception");
+    declare_parameter("crosswalk.vehicle.trk_track_timeout_s", 1.0);
+    declare_parameter("crosswalk.vehicle.trk_gate_m", 2.5);
+    declare_parameter("crosswalk.vehicle.trk_max_speed", 20.0);
     declare_parameter("crosswalk.vehicle.cloud_topic", "/velodyne_points");
     declare_parameter("crosswalk.vehicle.watch_range_m", 25.0);
     declare_parameter("crosswalk.vehicle.edge_margin_m", 0.3);
@@ -322,6 +421,14 @@ private:
     cp.car_assumed_length_m = get_parameter("crosswalk.vehicle.assumed_length_m").as_double();
     cp.ego_react_s = get_parameter("crosswalk.vehicle.ego_react_s").as_double();
     cp.ego_decel = get_parameter("crosswalk.vehicle.ego_decel").as_double();
+    cp.road_source = get_parameter("crosswalk.vehicle.source").as_string();
+    if (cp.road_source != "perception" && cp.road_source != "cloud" && cp.road_source != "union") {
+      RCLCPP_ERROR(get_logger(), "crosswalk.vehicle.source='%s' 모름 — perception 으로 대체", cp.road_source.c_str());
+      cp.road_source = "perception";
+    }
+    cp.trk_track_timeout_s = get_parameter("crosswalk.vehicle.trk_track_timeout_s").as_double();
+    cp.trk_gate_m = get_parameter("crosswalk.vehicle.trk_gate_m").as_double();
+    cp.trk_max_speed = get_parameter("crosswalk.vehicle.trk_max_speed").as_double();
     ctx_.crosswalk.setParams(cp);
     ctx_.crosswalk_pause_sec = get_parameter("crosswalk.pause_sec").as_double();
     ctx_.crosswalk_pause_refresh = get_parameter("crosswalk.pause_refresh_s").as_double();
@@ -388,15 +495,15 @@ private:
     } else {
       RCLCPP_INFO(get_logger(), "smppi baseline: %s", smppi.c_str());
     }
-    const std::string map_file = get_parameter("map_file_path").as_string();
-    if (!map_file.empty()) {
-      if (!zones_.loadFromFile(map_file, &err)) {
-        RCLCPP_WARN(get_logger(), "zone table load failed (%s) — 전 노드 sidewalk", err.c_str());
-      } else if (zones_.size() == 0) {
-        RCLCPP_INFO(get_logger(), "graph.json 에 Zone 속성 없음 — 전 노드 sidewalk (동등성 모드)");
-      }
+    // 횡단 속도가 기본 속도보다 높게 적혀 있으면 실제로는 기본 속도로 건넌다 — 충돌 예상도 같은 속도로 계산하게 맞춘다
+    const double vmax = profiles_.compute("crosswalk")["max_linear_velocity"];
+    auto cp = ctx_.crosswalk.params();
+    if (vmax > 0.0 && cp.cross_speed > vmax) {
+      RCLCPP_WARN(get_logger(), "crosswalk.cross_speed %.2f > 기본 최고 속도 %.2f — %.2f 로 맞춤", cp.cross_speed, vmax, vmax);
+      cp.cross_speed = vmax;
+      ctx_.crosswalk.setParams(cp);
     }
-    ctx_.zones = &zones_;
+    ctx_.person_in.cruise_speed = profiles_.compute("")["max_linear_velocity"];
     ctx_.profiles = &profiles_;
   }
 
@@ -446,19 +553,213 @@ private:
     hunter_sub_ = create_subscription<hunter_msgs::msg::HunterStatus>(
       get_parameter("hunter_status_topic").as_string(), 10,
       [this](hunter_msgs::msg::HunterStatus::ConstSharedPtr m) { onHunterStatus(*m); });
-    if (join_check_approach_) {
-      costmap_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-        get_parameter("join_costmap_topic").as_string(), 1,
-        [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr m) { costmap_ = m; });
-    }
+    // 합류 직선 검사 + 상황 판단(지나갈 폭·추월 폭)
+    costmap_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+      get_parameter("join_costmap_topic").as_string(), 1,
+      [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr m) { costmap_ = m; costmap_rx_t_ = steadyNow(); });
+    setupSituationIo();
     setupCrosswalkIo();
+  }
+
+  void setupSituationIo()
+  {
+    situation_pub_ = create_publisher<std_msgs::msg::String>(get_parameter("situation_topic").as_string(), 10);
+    const std::string ot = get_parameter("perception.topic").as_string();
+    obj_sub_ = create_subscription<tracking_msgs::msg::DetectedObjectArray>(
+      ot, rclcpp::SensorDataQoS(), [this](tracking_msgs::msg::DetectedObjectArray::ConstSharedPtr m) { onObjects(*m); });
+    // 점군은 크기가 커서 두 번 받지 않는다: 횡단보도 점유가 같은 토픽을 받으면 그 콜백이 수신 시각을 적는다
+    const std::string st = get_parameter("env.sensor_topic").as_string();
+    sensor_shared_ = ctx_.crosswalk.params().enable && xw_occ_source_ == "pointcloud" &&
+                     get_parameter("crosswalk.occupancy_topic").as_string() == st;
+    if (!sensor_shared_) {
+      sensor_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+        st, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr) { sensor_rx_t_ = steadyNow(); });
+    }
+    gps_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
+      get_parameter("env.gps_topic").as_string(), rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::NavSatFix::ConstSharedPtr m) {
+        auto& e = ctx_.env_in;
+        e.gps_seen = true;
+        gps_rx_t_ = steadyNow();
+        e.gps_fix = m->status.status >= 0 && std::isfinite(m->latitude) && std::isfinite(m->longitude);
+        const double v = std::max(m->position_covariance[0], m->position_covariance[4]);
+        const bool known = m->position_covariance_type != sensor_msgs::msg::NavSatFix::COVARIANCE_TYPE_UNKNOWN;
+        e.gps_sigma = known && std::isfinite(v) && v >= 0.0 ? std::sqrt(v) : -1.0;
+      });
+    lidar_loc_sub_ = create_subscription<std_msgs::msg::String>(
+      get_parameter("env.lidar_loc_topic").as_string(), rclcpp::QoS(1).transient_local().reliable(),
+      [this](std_msgs::msg::String::ConstSharedPtr m) {
+        ctx_.env_in.lidar_loc_seen = true;
+        lidar_loc_rx_t_ = steadyNow();
+        ctx_.env_in.lidar_loc_ok = m->data == lidar_loc_ok_;
+      });
+    RCLCPP_INFO(get_logger(), "[SIT] perception=%s sensor=%s gps=%s lidar_loc=%s", ot.c_str(), st.c_str(),
+                get_parameter("env.gps_topic").as_string().c_str(), get_parameter("env.lidar_loc_topic").as_string().c_str());
+  }
+
+  // 인지 모듈 물체 → xw::ObjFrame. 메시지에 '이번에 실제로 본 것인가'가 없어 전부 측정으로 본다.
+  void onObjects(const tracking_msgs::msg::DetectedObjectArray& m)
+  {
+    obj_any_ = true;
+    if (m.header.stamp.sec < 0) { obj_err_ = "bad stamp"; return; }
+    try {
+      const rclcpp::Time stamp(m.header.stamp, RCL_ROS_TIME);
+      const double t = stamp.seconds();
+      if (t == obj_last_t_) return;
+      geometry_msgs::msg::TransformStamped fix;
+      try {
+        fix = tf_buffer_->lookupTransform(obj_fixed_, m.header.frame_id, stamp);
+      } catch (const tf2::TransformException&) {   // 그 시각 TF 가 없으면 최신값
+        fix = tf_buffer_->lookupTransform(obj_fixed_, m.header.frame_id, tf2::TimePointZero);
+      }
+      const auto mf = tf_buffer_->lookupTransform(xw_map_frame_, obj_fixed_, tf2::TimePointZero);
+      xw::ObjFrame fr;
+      fr.t = t;
+      fr.fix_yaw = yawOf(mf.transform.rotation);
+      for (const auto& o : m.objects) {
+        xw::TrackedObj q;
+        q.id = o.id;
+        q.cls = xw::classOf(o.label);
+        geometry_msgs::msg::Point c, pf, pm;
+        c.x = o.pose[0]; c.y = o.pose[1]; c.z = 0.0;
+        tf2::doTransform(c, pf, fix);
+        tf2::doTransform(pf, pm, mf);
+        q.cf = {pf.x, pf.y};
+        q.c = {pm.x, pm.y};
+        q.l = o.dimensions[0];
+        q.w = o.dimensions[1];
+        fr.objs.push_back(q);
+      }
+      obj_err_.clear();
+      obj_last_t_ = t;
+      obj_frames_.push_back(std::move(fr));
+      if (obj_frames_.size() > 10) obj_frames_.pop_front();
+    } catch (const std::exception& e) {   // 콜백 밖으로 내보내지 않는다(노드가 죽으면 정지 판단도 없어진다)
+      obj_err_ = "tf";
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "[SIT] 인지 결과 변환 실패: %s", e.what());
+    }
+  }
+
+  std::string objectState()
+  {
+    if (!obj_any_) return "never";
+    const size_t pubs = obj_sub_->get_publisher_count();
+    if (pubs > 1) return "publishers " + std::to_string(pubs);   // 인지 노드 두 개가 같은 토픽을 쓰면 id 가 섞인다
+    if (!obj_err_.empty()) return obj_err_;
+    const double age = get_clock()->now().seconds() - obj_last_t_;
+    if (age < -obj_future_tol_) return "future stamp";
+    if (age > obj_timeout_) { char b[32]; std::snprintf(b, sizeof(b), "stale %.1fs", age); return b; }
+    return "";
+  }
+
+  // 이번 틱의 상황 판단 입력을 채우고 판단한다.
+  void updateSituation()
+  {
+    const double now = ctx_.now;
+    std::optional<xw::Pt> pose;
+    try {
+      const auto tr = tf_buffer_->lookupTransform(xw_map_frame_, xw_base_frame_, tf2::TimePointZero);
+      pose = xw::Pt{tr.transform.translation.x, tr.transform.translation.y};
+    } catch (...) {
+      // TF 가 없으면 위치 토픽이 map 프레임일 때만 그것을 쓴다(/odom 은 odom 프레임이라 안 된다)
+      if (ctx_.pose && odom_frame_ == xw_map_frame_) pose = xw::Pt{ctx_.pose->x, ctx_.pose->y};
+    }
+    ctx_.crosswalk_in.pose = pose;
+    auto& p = ctx_.person_in;
+    p.pose = pose;
+    p.path = ctx_.mapPath(pose);
+    p.state = objectState();
+    p.frames.assign(obj_frames_.begin(), obj_frames_.end());
+    obj_frames_.clear();
+    ctx_.crosswalk_in.obj_state = p.state;
+    ctx_.crosswalk_in.obj_frames = p.frames;
+
+    auto& e = ctx_.env_in;
+    if (sensor_rx_t_ >= 0.0) e.sensor_age = now - sensor_rx_t_;
+    if (e.gps_seen) e.gps_age = now - gps_rx_t_;
+    if (e.lidar_loc_seen) e.lidar_loc_age = now - lidar_loc_rx_t_;
+    e.free_width.reset();
+    p.side_free = false;
+    const auto g = costmap_;
+    if (g && pose && now - costmap_rx_t_ <= costmap_timeout_ && g->info.resolution > 0.0) {
+      try {
+        const auto tr = tf_buffer_->lookupTransform(g->header.frame_id, xw_map_frame_, tf2::TimePointZero);
+        const double th = yawOf(tr.transform.rotation), c = std::cos(th), s = std::sin(th);
+        const double tx = tr.transform.translation.x, ty = tr.transform.translation.y;
+        const double res = g->info.resolution, ox = g->info.origin.position.x, oy = g->info.origin.position.y;
+        const int W = static_cast<int>(g->info.width), H = static_cast<int>(g->info.height);
+        // outside = 격자 밖·미지 칸을 막힌 것으로 볼지: 폭 감속에서는 아니오, 추월 여유에서는 예
+        auto cell = [=](const xw::Pt& q, bool outside) {
+          const int col = static_cast<int>(std::floor((c * q.x - s * q.y + tx - ox) / res));
+          const int row = static_cast<int>(std::floor((s * q.x + c * q.y + ty - oy) / res));
+          if (col < 0 || row < 0 || col >= W || row >= H) return outside;
+          const int v = g->data[static_cast<size_t>(row) * W + col];
+          return v < 0 ? outside : v >= join_clear_lethal_;
+        };
+        // 사람은 /costmap 에도 찍힌다. 빼지 않으면 앞사람이 '폭이 좁음'이 되어 사람 가지를 가린다(직전 틱 위치 사용)
+        const auto& people = ctx_.person.output().around;
+        e.free_width = freeWidthAhead(p.path, *pose, width_from_, width_to_, width_half_, [&](const xw::Pt& q) {
+          return cell(q, false) && std::none_of(people.begin(), people.end(), [&](const xw::Pt& c) {
+            return std::hypot(q.x - c.x, q.y - c.y) <= person_mask_;
+          });
+        });
+        if (ctx_.person.output().ahead) {
+          const double to = ctx_.person.output().ahead->gap + 3.0;
+          for (int side : {1, -1}) {
+            p.side_free = p.side_free || sideFree(p.path, *pose, 0.5, to, side, side_offset_, side_width_,
+                                                  [&](const xw::Pt& q) { return cell(q, true); });
+          }
+        }
+      } catch (...) {
+      }
+    }
+    ctx_.assessSituation();
+  }
+
+  void publishSituation()
+  {
+    const auto& e = ctx_.env.output();
+    const auto& p = ctx_.person.output();
+    const std::string key = e.reason() + (e.gps_weak ? "|gps_weak" : "") + "|" + (p.oncoming ? "oncoming" : "") +
+                            (p.stop ? "!" : "") + (p.follow_cap ? "|follow" : "") +
+                            (p.ahead ? std::string("|overtake=") + (p.overtake_ok ? "ok" : "no") : "");
+    const bool changed = key != sit_key_;
+    if (!changed && ctx_.now - sit_pub_t_ < 0.2) return;
+    auto r2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+    nlohmann::json j;
+    j["env"] = {{"reason", e.reason()}, {"sensor_lost", e.sensor_lost}, {"gps_weak", e.gps_weak},
+                {"loc_unreliable", e.loc_unreliable}, {"narrow", e.narrow}};
+    j["env"]["gps_sigma"] = ctx_.env_in.gps_seen ? nlohmann::json(r2(ctx_.env_in.gps_sigma)) : nlohmann::json();
+    j["env"]["lidar_loc_ok"] = ctx_.env_in.lidar_loc_seen ? nlohmann::json(ctx_.env_in.lidar_loc_ok) : nlohmann::json();
+    j["env"]["free_width"] = ctx_.env_in.free_width ? nlohmann::json(r2(*ctx_.env_in.free_width)) : nlohmann::json();
+    j["perception"] = p.state;
+    auto person = [&](const PersonMonitor::Person& q) {
+      return nlohmann::json{{"id", q.id}, {"gap", r2(q.gap)}, {"lat", r2(q.lateral)}, {"v", r2(q.v_along)}};
+    };
+    j["persons"] = nlohmann::json::array();
+    for (const auto& q : p.persons) j["persons"].push_back(person(q));
+    j["oncoming"] = p.oncoming ? person(*p.oncoming) : nlohmann::json();
+    j["ahead"] = p.ahead ? person(*p.ahead) : nlohmann::json();
+    j["person_stop"] = p.stop;
+    j["overtake"] = p.ahead ? nlohmann::json{{"ok", p.overtake_ok}, {"why", p.overtake_why}} : nlohmann::json();
+    j["speed_cap"] = ctx_.speed_cap ? nlohmann::json(r2(*ctx_.speed_cap)) : nlohmann::json();
+    std_msgs::msg::String m; m.data = j.dump();
+    situation_pub_->publish(m);
+    sit_pub_t_ = ctx_.now;
+    if (changed) {
+      RCLCPP_INFO(get_logger(), "[SIT] env='%s'%s perception=%s oncoming=%s ahead=%s%s", e.reason().c_str(),
+                  e.gps_weak ? " gps_weak" : "", p.state.c_str(), p.oncoming ? j["oncoming"].dump().c_str() : "-",
+                  p.ahead ? j["ahead"].dump().c_str() : "-",
+                  p.ahead ? (std::string(" overtake(기록만)=") + (p.overtake_ok ? "ok" : "no: " + p.overtake_why)).c_str() : "");
+      sit_key_ = key;
+    }
   }
 
   void setupCrosswalkIo()
   {
     xw_state_pub_ = create_publisher<std_msgs::msg::String>(get_parameter("crosswalk.state_topic").as_string(), 10);
     if (!ctx_.crosswalk.params().enable) {
-      RCLCPP_INFO(get_logger(), "[XW] crosswalk.enable=false — zone 기반 PauseBeforeEntry 만 사용");
+      RCLCPP_INFO(get_logger(), "[XW] crosswalk.enable=false — 횡단보도 동작 없음");
       return;
     }
     // map_provider 는 ~/semantic 을 latched(TRANSIENT_LOCAL, depth 1, reliable) 로 발행한다
@@ -475,6 +776,7 @@ private:
       xw_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         occ_topic, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr m) {
           xw_cloud_ = m; xw_occ_rx_t_ = steadyNow(); xw_occ_dirty_ = true;
+          if (sensor_shared_) sensor_rx_t_ = xw_occ_rx_t_;
         });
     }
     if (ctx_.crosswalk.params().use_signal) {
@@ -506,6 +808,9 @@ private:
                   xw_vxw_timeout_);
     }
     if (ctx_.crosswalk.params().watch_vehicles) {
+      RCLCPP_INFO(get_logger(), "[XW] vehicle source: %s", ctx_.crosswalk.params().road_source.c_str());
+    }
+    if (ctx_.crosswalk.params().watch_vehicles && ctx_.crosswalk.params().road_source != "perception") {
       const std::string rt = get_parameter("crosswalk.vehicle.cloud_topic").as_string();
       xw_road_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         rt, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr m) {
@@ -559,7 +864,7 @@ private:
     RCLCPP_INFO(get_logger(), "[XW] semantic layer: polygons=%zu, %s=%zu%s", m.polygons.size(), xw_class_.c_str(),
                 polys.size(), holes ? " (holes 무시 — 횡단보도 판정은 외곽선만)" : "");
     if (polys.empty() && ctx_.crosswalk.active()) {
-      RCLCPP_INFO(get_logger(), "[XW] crosswalk 폴리곤 없음 — zone 기반 PauseBeforeEntry 로 복귀");
+      RCLCPP_INFO(get_logger(), "[XW] crosswalk 폴리곤 없음 — 횡단보도 동작 없음");
     }
     ctx_.crosswalk.setPolygons(std::move(polys));
   }
@@ -632,18 +937,10 @@ private:
     }
   }
 
-  // 이번 틱 횡단보도 입력: map 자세(TF), 점유 수(watch 폴리곤 확장 영역), 신선한 검출.
+  // 이번 틱 횡단보도 입력(자세·인지 물체는 updateSituation 이 채운다): 점유 수(watch 폴리곤 확장 영역), 신선한 검출.
   void fillCrosswalkInput()
   {
     auto& in = ctx_.crosswalk_in;
-    in.pose.reset();
-    try {
-      const auto tr = tf_buffer_->lookupTransform(xw_map_frame_, xw_base_frame_, tf2::TimePointZero);
-      in.pose = xw::Pt{tr.transform.translation.x, tr.transform.translation.y};
-    } catch (...) {
-      // TF 가 없으면 위치 토픽이 map 프레임일 때만 그것을 쓴다(/odom 은 odom 프레임이라 안 된다)
-      if (ctx_.pose && odom_frame_ == xw_map_frame_) in.pose = xw::Pt{ctx_.pose->x, ctx_.pose->y};
-    }
     // 점유: watch 폴리곤이 생기거나 바뀌었거나 새 입력이 오면 다시 센다
     const auto* w = ctx_.crosswalk.watchPolygon();
     const double now = ctx_.now;
@@ -690,7 +987,7 @@ private:
   void fillRoadPoints(double now)
   {
     auto& in = ctx_.crosswalk_in;
-    if (!ctx_.crosswalk.params().watch_vehicles) return;
+    if (!ctx_.crosswalk.params().watch_vehicles || ctx_.crosswalk.params().road_source == "perception") return;
     if (!ctx_.crosswalk.roadWatch()) {
       in.road_t = -1.0; in.road_unknown = "no road frame"; in.road_pts.clear();
       xw_road_dirty_ = true;   // 띠가 생기면 가진 점군으로 바로 센다
@@ -1071,24 +1368,14 @@ private:
   void onPath(const cci::PlannedPath& m)
   {
     std::vector<PathNode> nodes;
-    size_t zoned = 0, unknown = 0;
     for (const auto& n : m.path_data.nodes) {
-      PathNode pn{n.id, n.easting, n.northing, n.heading_deg};   // node_type 은 쓰지 않는다(경로는 단순 추종)
-      // map_provider 가 graph.json Node.Zone 을 MapNode.zone 으로 발행하고 path_planner 가 경로 노드에 복사한다.
-      // 모르는 값은 버린다(ZoneIs 가 어느 분기에도 맞지 않아 sidewalk 로 가지만, 지도 오타를 조용히 넘기지 않기 위해).
-      if (!n.zone.empty()) {
-        if (zones_.isKnownZone(n.zone)) { pn.zone = n.zone; ++zoned; }
-        else {
-          ++unknown;
-          RCLCPP_WARN(get_logger(), "path node %s: 모르는 zone '%s' — sidewalk 로 간주", n.id.c_str(), n.zone.c_str());
-        }
-      }
-      nodes.push_back(std::move(pn));
+      nodes.push_back(PathNode{n.id, n.easting, n.northing, n.heading_deg});   // 위치만 쓴다(node_type·zone 은 읽지 않는다)
     }
     ctx_.path.setPath(std::move(nodes), m.path_id);
     // 횡단보도 상태기: 경로가 바뀌면 리셋(재트리거 금지 목록 포함). 같은 path_id 재발행(구독자 추가 시)은 유지 —
-    // 정지 중 리셋되면 정지 타이머·wait_timeout 이 처음부터 다시 돈다.
-    if (m.path_id != xw_path_id_ || m.path_id.empty()) {
+    // 정지 중 리셋되면 정지 타이머·wait_timeout 이 처음부터 다시 돈다. 횡단보도 밖(NONE)이면 같은 id 라도 리셋한다:
+    // 순차 플래너는 목적지가 같으면 path_id 도 같아서, 두 번째 주행에서 이미 건넌 횡단보도를 정지 없이 지나가게 된다.
+    if (m.path_id != xw_path_id_ || m.path_id.empty() || ctx_.crosswalk.state() == CrosswalkMonitor::State::NONE) {
       if (ctx_.crosswalk.state() != CrosswalkMonitor::State::NONE) {
         RCLCPP_INFO(get_logger(), "[XW] path changed (%s -> %s) — crosswalk state reset", xw_path_id_.c_str(),
                     m.path_id.c_str());
@@ -1096,15 +1383,8 @@ private:
       ctx_.crosswalk.resetPath();
       xw_path_id_ = m.path_id;
     }
-    if (zoned > 0 || unknown > 0) {
-      RCLCPP_INFO(get_logger(), "path %s: zone 지정 노드 %zu (무시 %zu) — 경로 노드 zone 사용", m.path_id.c_str(), zoned,
-                  unknown);
-    } else if (zones_.size() == 0) {
-      RCLCPP_INFO_ONCE(get_logger(), "경로 노드에 zone 없음·파일 표 비어 있음 — 전 노드 sidewalk (동등성 모드)");
-    }
     completed_logged_ = false;
     ctx_.waypoints_published = false;
-    ctx_.pause_sent_for.clear();
     unpinned_route_ = m.start_node_id.empty();
     if (unpinned_route_) {
       if (!alignStartToPose()) ctx_.pending_align = true;
@@ -1210,9 +1490,11 @@ private:
     ctx_.resetTick();
     updateAnchorDelta();
 
+    updateSituation();
     if (ctx_.crosswalk.active()) fillCrosswalkInput();
     tree_.tickOnce();
     publishCrosswalk();
+    publishSituation();
 
     if (ctx_.request_stop) {
       std_msgs::msg::Bool b; b.data = true;
@@ -1279,15 +1561,22 @@ private:
   // ------------------------------------------------------------ 출력
   void applyBehavior()
   {
+    // 행동을 고르지 않은 틱(정지 유지 등)에는 새 설정을 보내지 않는다 — 보내면 상한 없는 기본 속도가 나가서,
+    // 정지 명령이 끊기는 순간 그 속도로 움직일 수 있다. 제어기는 마지막 주행 설정을 유지한다.
+    if (!ctx_.behavior_selected) return;
     const bool is_final = ctx_.path.isFinalNode();
-    const double cap = ctx_.speed_cap ? *ctx_.speed_cap : -1.0;   // -1 = 상한 없음
+    // 앞사람 속도 맞춤은 상한이 매 틱 바뀐다 — 0.1 m/s 단위로 내려 발행 횟수를 줄인다. -1 = 상한 없음
+    double cap = ctx_.speed_cap ? std::floor(*ctx_.speed_cap * 10.0 + 1e-6) / 10.0 : -1.0;
+    // 올릴 때만 여유를 둔다(내리는 것은 바로) — 경계에서 0.1 씩 오르내리지 않게
+    if (cap >= 0.0 && last_behavior_key_ && last_behavior_key_->overlay == ctx_.overlay && last_behavior_key_->speed_cap >= 0.0 &&
+        cap > last_behavior_key_->speed_cap && *ctx_.speed_cap < last_behavior_key_->speed_cap + 0.17) cap = last_behavior_key_->speed_cap;
     const BehaviorKey key{is_final, ctx_.overlay, cap};
     if (creep_active_) return;   // creep 중에는 creep_off 에서 복원
     if (last_behavior_key_ && key == *last_behavior_key_) return;
     std::string desc; int code = 0;
     ParamMap p = profiles_.compute(ctx_.overlay, &desc, &code);
     p["goal_reached_threshold"] = is_final ? goal_final_ : goal_via_;
-    // 횡단보도 접근·횡단 감속(APPROACH/CROSSING)
+    // 횡단보도·환경·사람 감속
     if (cap >= 0.0) p["max_linear_velocity"] = std::min(p["max_linear_velocity"], cap);
     std::string why;
     if (!Profiles::validate(p, &why)) {
@@ -1298,7 +1587,7 @@ private:
     sendMppiParams(p, code, desc);
     RCLCPP_INFO(get_logger(), "[BEHAVIOR] %s overlay='%s' final=%d max_v=%.2f reach=%.2f%s", desc.c_str(),
                 ctx_.overlay.c_str(), is_final ? 1 : 0, p["max_linear_velocity"], p["goal_reached_threshold"],
-                cap >= 0.0 ? " (crosswalk speed cap)" : "");
+                cap >= 0.0 ? (" (cap: " + (ctx_.limit_reason.empty() ? std::string("crosswalk") : ctx_.limit_reason) + ")").c_str() : "");
     last_behavior_key_ = key;
     last_params_ = p; last_code_ = code; last_desc_ = desc;
   }
@@ -1466,15 +1755,15 @@ private:
     last_target_republish_t_ = ctx_.now;
   }
 
-  // /bt/behavior: "행동|에스컬레이션|목표노드|zone=.." — 구성 요소가 바뀐 틱에만 문자열을 만들어 발행한다.
+  // /bt/behavior: "행동|에스컬레이션|목표노드" — 구성 요소가 바뀐 틱에만 문자열을 만들어 발행한다.
   void publishBehaviorIfChanged()
   {
     const PathNode* t = ctx_.target();
     static const std::string kNoTarget = "-";
-    const BehaviorPub cur{ctx_.behavior_name, ctx_.blocked.state(), t ? t->id : kNoTarget, ctx_.zone()};
+    const BehaviorPub cur{ctx_.behavior_name, ctx_.blocked.state(), t ? t->id : kNoTarget};
     if (last_behavior_pub_ && cur == *last_behavior_pub_) return;
     std_msgs::msg::String m;
-    m.data = cur.behavior + "|" + cur.blocked + "|" + cur.target + "|zone=" + cur.zone;
+    m.data = cur.behavior + "|" + cur.blocked + "|" + cur.target;
     behavior_pub_->publish(m);
     last_behavior_pub_ = cur;
   }
@@ -1488,15 +1777,13 @@ private:
     }
   };
   struct BehaviorPub {   // /bt/behavior 마지막 발행 내용
-    std::string behavior, blocked, target, zone;
+    std::string behavior, blocked, target;
     bool operator==(const BehaviorPub& o) const
     {
-      return behavior == o.behavior && blocked == o.blocked && target == o.target &&
-             zone == o.zone;
+      return behavior == o.behavior && blocked == o.blocked && target == o.target;
     }
   };
   Context ctx_;
-  ZoneTable zones_;
   Profiles profiles_;
   BT::BehaviorTreeFactory factory_;
   BT::Tree tree_;
@@ -1520,6 +1807,18 @@ private:
   ParamMap last_params_;
   int last_code_ = 1;
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr costmap_;
+  // 상황 판단
+  double costmap_rx_t_ = -1e9, costmap_timeout_ = 1.0, sensor_rx_t_ = -1.0, gps_rx_t_ = -1e9, lidar_loc_rx_t_ = -1e9;
+  double width_from_ = 1.0, width_to_ = 4.0, width_half_ = 1.5, side_offset_ = 0.6, side_width_ = 1.5, person_mask_ = 0.6;
+  bool sensor_shared_ = false, obj_any_ = false;
+  double obj_timeout_ = 1.0, obj_future_tol_ = 0.2, obj_last_t_ = -1.0, sit_pub_t_ = -1e9;
+  std::string obj_fixed_ = "odom", obj_err_, lidar_loc_ok_ = "Initialized", sit_key_ = "-";
+  std::deque<xw::ObjFrame> obj_frames_;
+  rclcpp::Subscription<tracking_msgs::msg::DetectedObjectArray>::SharedPtr obj_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sensor_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr gps_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr lidar_loc_sub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr situation_pub_;
   // 횡단보도
   std::string xw_class_ = "crosswalk", xw_occ_source_ = "costmap", xw_map_frame_ = "map", xw_base_frame_ = "base_link";
   std::string odom_frame_, xw_path_id_, xw_occ_for_;

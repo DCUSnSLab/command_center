@@ -191,6 +191,60 @@ bool classMatches(const std::string& cls, const std::vector<std::string>& classe
   return false;
 }
 
+bool looksLikeForeignText(const std::string& cls)
+{
+  if (cls.find(':') != std::string::npos || cls.find('\n') != std::string::npos) return true;
+  size_t i = 0;
+  while (i < cls.size()) {
+    while (i < cls.size() && std::isspace(static_cast<unsigned char>(cls[i]))) ++i;
+    size_t j = i;
+    while (j < cls.size() && !std::isspace(static_cast<unsigned char>(cls[j]))) ++j;
+    if (j > i) {
+      bool digits = true;
+      for (size_t k = i; k < j; ++k) {
+        const char ch = cls[k];
+        if (!(std::isdigit(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == '+')) { digits = false; break; }
+      }
+      if (digits) return true;
+    }
+    i = j;
+  }
+  return false;
+}
+
+bool looksLikeDetectionId(const std::string& id)
+{
+  const std::string first = id.substr(0, id.find('\n'));
+  size_t i = 0;
+  if (first.compare(0, 2, "gv") == 0) i = 2;
+  else if (!first.empty() && (first[0] == 'g' || first[0] == 'v')) i = 1;
+  if (i < first.size() && first[i] == '-') ++i;
+  if (i >= first.size()) return false;
+  for (; i < first.size(); ++i) {
+    if (!std::isdigit(static_cast<unsigned char>(first[i]))) return false;
+  }
+  return true;
+}
+
+bool classifyDetectionText(const std::string& text, std::string* cls, std::string* id)
+{
+  std::string c, i;
+  if (!parseDetectionText(text, &c, &i)) return false;
+  if (looksLikeForeignText(c) || !looksLikeDetectionId(i)) return false;
+  if (cls) *cls = c;
+  if (id) *id = i;
+  return true;
+}
+
+int classOf(const std::string& label)
+{
+  const std::string l = lower(label);
+  if (l == "car" || l == "vehicle") return OBJ_VEHICLE;
+  if (l == "pedestrian" || l == "person") return OBJ_PEDESTRIAN;
+  if (l == "cyclist" || l == "bicycle") return OBJ_CYCLIST;
+  return OBJ_UNKNOWN;
+}
+
 bool inFov(const Pt& p, double half_fov_rad, double rmin, double rmax)
 {
   const double r = std::hypot(p.x, p.y);
@@ -303,6 +357,10 @@ void CrosswalkMonitor::clearRoad()
   cells_.clear();
   road_last_t_ = -1.0;
   road_known_ = false;
+  trk_.clear();
+  trk_cars_.clear();
+  trk_last_t_ = -1.0;
+  trk_known_ = false;
   yield_ = false;
   yield_clear_since_.reset();
   go_logged_.clear();
@@ -330,10 +388,15 @@ std::optional<CrosswalkMonitor::RoadFrame> CrosswalkMonitor::roadWatch() const
 
 bool CrosswalkMonitor::inRoadWatch(const Pt& p, double slack) const
 {
+  return inRoadWatch(p, slack, slack);
+}
+
+bool CrosswalkMonitor::inRoadWatch(const Pt& p, double slack_u, double slack_v) const
+{
   if (!road_) return false;
   const double u = road_->u(p), v = road_->v(p);
-  return u >= road_->u0 + p_.car_edge_margin_m - slack && u <= road_->u1 - p_.car_edge_margin_m + slack &&
-         v >= road_->v0 - p_.car_watch_range_m - slack && v <= road_->v1 + p_.car_watch_range_m + slack;
+  return u >= road_->u0 + p_.car_edge_margin_m - slack_u && u <= road_->u1 - p_.car_edge_margin_m + slack_u &&
+         v >= road_->v0 - p_.car_watch_range_m - slack_v && v <= road_->v1 + p_.car_watch_range_m + slack_v;
 }
 
 // 차도 점 → 격자 군집 → 추적(가까운 것끼리 연결) → 도로 방향 속도. 새 점군(road_t 가 바뀜)일 때만 갱신한다.
@@ -543,6 +606,151 @@ void CrosswalkMonitor::updateRoad(const Input& in)
   }
 }
 
+// 트래커 물체 → 차량(GEN-1826 이음새, 12-09). 판정 규칙은 점군 경로(updateRoad)와 같다:
+//   속도 = car_vel_window_s 창의 도로 방향 위치 최소제곱 기울기(창이 car_vel_min_window_s 미만이면 미정)
+//   꾸준함 = 창 앞 절반·뒤 절반이 같은 쪽으로 각각 0.5·car_min_speed 이상 → 움직임
+//   위험 = 움직임 AND |속도| ≥ car_min_speed AND (다가옴 OR 횡단 띠에 걸침), car_confirm_hits 연속이면 확정
+// 다른 점: 이력은 고정 프레임(odom) 위치로 쌓고(map→odom 점프가 속도로 새지 않게), 도로 방향은 프레임의 fix_yaw 로 돌린다.
+// 클래스는 보지 않는다(트래커 라벨 전환·오분류에 강하게 — 걷는 보행자는 속도 게이트가 거른다). 크기는 트래커 템플릿일 수
+// 있으므로 차로(u)·앞뒤(v) 범위로만 쓰고, 가정 크기보다 작게 쓰지 않는다(C6). 물체는 도로 방향으로 놓였다고 본다(yaw 무시).
+// 측정 프레임만 이력·위험 횟수에 쓰고(C7), 측정이 없는 동안 확정 차는 BT 속도로 민다. session 이 바뀌면 이력을 버린다(C4).
+void CrosswalkMonitor::updateTrk(const Input& in)
+{
+  trk_cars_.clear();
+  out_.trk_tracks = 0;
+  out_.trk_coast = 0;
+  auto reset = [&](const std::string& why) {
+    trk_.clear();
+    trk_last_t_ = -1.0;
+    trk_known_ = false;
+    out_.trk = why;
+  };
+  if (in.obj_state == "off") { reset("off"); return; }
+  if (!p_.watch_vehicles) { reset("off"); return; }
+  if (state_ == State::NONE || !road_) { reset("unknown: no road frame"); return; }
+  if (!in.obj_state.empty()) { reset("unknown: " + in.obj_state); return; }
+  const RoadFrame& f = *road_;
+  const Pt av{-f.dir.y, f.dir.x};   // map 의 도로 방향(v) 단위벡터
+  const double band0 = f.v0 - p_.car_band_margin_m, band1 = f.v1 + p_.car_band_margin_m;
+  const double r2 = p_.self_radius_m * p_.self_radius_m;
+  for (const auto& fr : in.obj_frames) {
+    if (!(fr.t >= 0.0) || !std::isfinite(fr.fix_yaw)) continue;
+    if (fr.session != trk_session_) {      // 생산자 재기동·리셋(C4): id 가 다시 쓰이므로 이력·시각 기준을 버린다
+      trk_.clear();
+      trk_last_t_ = -1.0;
+      trk_session_ = fr.session;
+    }
+    if (trk_last_t_ >= 0.0 && fr.t <= trk_last_t_) {
+      if (fr.t == trk_last_t_) continue;   // 같은 stamp 중복
+      trk_.clear();                        // 시각 역행(재생 반복·트래커 재기동) → 이력 초기화
+    }
+    trk_last_t_ = fr.t;
+    const double t = fr.t;
+    // map = R(fix_yaw)·fixed 이므로 도로 방향을 고정 프레임으로 돌린 벡터: R(-fix_yaw)·av
+    const double cy = std::cos(fr.fix_yaw), sy = std::sin(fr.fix_yaw);
+    const Pt avf{cy * av.x + sy * av.y, -sy * av.x + cy * av.y};
+    auto s_of = [&](const TrkTrack::Sample& q) { return q.xf * avf.x + q.yf * avf.y; };
+    std::set<unsigned> seen;
+    for (const auto& o : fr.objs) {
+      if (!std::isfinite(o.c.x) || !std::isfinite(o.c.y) || !std::isfinite(o.cf.x) || !std::isfinite(o.cf.y)) continue;
+      if (!seen.insert(o.id).second) continue;   // 한 프레임에 같은 id 두 번 — 앞의 것만
+      // C7: 비측정(코스팅) 물체는 이력·위험 횟수·수명(last_t)을 건드리지 않는다. 확정된 차는 아래 출력에서 BT 속도로 민다.
+      if (!o.measured) { ++out_.trk_coast; continue; }
+      // C6: 크기는 가정 크기 아래로 내리지 않는다(0 = 템플릿·미상 → 가정). 지금 jay 는 템플릿만 내므로 늘 가정 크기 —
+      // v1 에서 측정 크기가 와도 그보다 덜 보수적이 되지 않게. 띠 판정의 차도 폭 방향 여유(su)는 측정 폭 그대로(아래).
+      // NaN·Inf 크기는 미상으로(std::max(NaN, x) 는 NaN 을 돌려줘 띠 판정이 늘 거짓 → 차가 조용히 사라진다, 12-10 검토)
+      const double l = std::isfinite(o.l) ? std::max(o.l, p_.car_assumed_length_m) : p_.car_assumed_length_m;
+      const double w = std::isfinite(o.w) ? std::max(o.w, p_.car_assumed_width_m) : p_.car_assumed_width_m;
+      // 띠 판정: 도로 방향은 반길이만큼 여유, 차도 폭 방향은 중심 기준(실측 폭이 있어도 edge_margin 을 넘지 않게) —
+      // 연석 밖 인도의 물체를 크기 여유로 끌어들이지 않는다(점군 경로는 점마다 여유 0).
+      const double su = (std::isfinite(o.w) && o.w > 0.0) ? std::min(0.5 * o.w, p_.car_edge_margin_m) : 0.0;
+      if (!inRoadWatch(o.c, su, 0.5 * l)) continue;
+      if (in.pose) {
+        const double dx = o.c.x - in.pose->x, dy = o.c.y - in.pose->y;
+        if (dx * dx + dy * dy <= r2) continue;
+      }
+      auto it = trk_.find(o.id);
+      if (it != trk_.end() && !it->second.hist.empty()) {
+        // 순간이동 판정: 예측 위치(직전 + 도로 방향 속도·dt) 대비 잔차. 속도가 아직 없으면 허용 이동을 dt 에 비례해 늘린다.
+        const TrkTrack& tr0 = it->second;
+        const auto& b = tr0.hist.back();
+        const double dt = std::max(t - b.t, 0.0);
+        const double adv = tr0.vel_ok ? tr0.vel * dt : 0.0;
+        const double rx = o.cf.x - (b.xf + adv * avf.x), ry = o.cf.y - (b.yf + adv * avf.y);
+        const double gate = tr0.vel_ok ? p_.trk_gate_m : std::max(p_.trk_gate_m, p_.trk_max_speed * dt);
+        if (std::hypot(rx, ry) > gate) trk_.erase(it);   // 새 트랙으로
+      }
+      TrkTrack& tr = trk_[o.id];
+      tr.id = o.id;
+      tr.cls = o.cls;
+      tr.u = f.u(o.c); tr.v = f.v(o.c); tr.l = l; tr.w = w;
+      tr.hist.push_back({t, o.cf.x, o.cf.y});
+      // 측정 샘플은 창 밖이어도 3개까지는 남긴다 — C7 로 측정 프레임만 쌓으므로 검출이 듬성하면(3 스캔에 1번) 0.5 s 창에
+      // 3개가 안 모여 속도·꾸준함을 영영 못 정한다(12-10 검토). 오래된 샘플은 수명(trk_track_timeout_s)이 막는다.
+      while (tr.hist.size() > 3 && t - tr.hist.front().t > p_.car_vel_window_s + 1e-9) tr.hist.pop_front();
+      tr.last_t = t;
+      const double vmin = tr.v - 0.5 * l, vmax = tr.v + 0.5 * l;
+      tr.mode = vmin > 0.0 ? 1 : (vmax < 0.0 ? -1 : 0);
+      // vel_now = 이번 창으로 속도를 정했나. tr.vel·vel_ok 는 마지막으로 정한 값을 남긴다 — 판정 불가 창(공백 뒤 재측정
+      // 3개가 0.25 s 미만)에서 지우면 그 뒤 측정 없는 동안 외삽이 멈춰 확정 차가 제자리에 얼어붙는다(12-10 2차 검토).
+      bool vel_now = false;
+      bool steady = false;
+      const double span = t - tr.hist.front().t;
+      if (tr.hist.size() >= 2 && span >= p_.car_vel_min_window_s - 1e-9 && span > 0.0) {
+        double mt = 0.0, ms = 0.0;
+        for (const auto& q : tr.hist) { mt += q.t; ms += s_of(q); }
+        mt /= tr.hist.size(); ms /= tr.hist.size();
+        double num = 0.0, den = 0.0;
+        for (const auto& q : tr.hist) { num += (q.t - mt) * (s_of(q) - ms); den += (q.t - mt) * (q.t - mt); }
+        if (den > 1e-12) { tr.vel = num / den; tr.vel_ok = true; vel_now = true; }
+        if (vel_now && tr.hist.size() >= 3) {
+          const auto& a0 = tr.hist.front();
+          const auto& am = tr.hist[tr.hist.size() / 2];
+          const auto& a1 = tr.hist.back();
+          const double d1 = s_of(am) - s_of(a0), d2 = s_of(a1) - s_of(am);
+          const double t1 = am.t - a0.t, t2 = a1.t - am.t;
+          steady = t1 > 0.0 && t2 > 0.0 && d1 * d2 > 0.0 &&
+                   std::min(std::fabs(d1 / t1), std::fabs(d2 / t2)) >= 0.5 * p_.car_min_speed;
+        }
+      }
+      const bool moving = vel_now && steady && std::fabs(tr.vel) >= p_.car_min_speed;
+      const bool toward = tr.mode != 0 && tr.mode * tr.vel < 0.0;
+      const bool in_band = vmax >= band0 && vmin <= band1;
+      // 확정된 차는 창이 아직 판정 불가(샘플 < 3 또는 속도 미정)인 측정 프레임에서 풀지 않는다 — 공백 뒤 첫 재측정이
+      // 확정을 0 으로 되돌려 차가 0.2–0.4 s 사라지던 것(12-10 검토). 판정 가능한 창이 '안 움직임'을 보여야 푼다.
+      const bool determined = vel_now && tr.hist.size() >= 3;
+      if (determined || tr.hazard_hits < p_.car_confirm_hits)
+        tr.hazard_hits = (moving && (toward || in_band)) ? tr.hazard_hits + 1 : 0;
+    }
+    for (auto it = trk_.begin(); it != trk_.end();) {
+      if (t - it->second.last_t > p_.trk_track_timeout_s) it = trk_.erase(it);
+      else ++it;
+    }
+  }
+  trk_known_ = trk_last_t_ >= 0.0;
+  out_.trk = trk_known_ ? "ok" : "unknown: no data";
+  out_.trk_tracks = static_cast<int>(trk_.size());
+  for (const auto& kv : trk_) {
+    const TrkTrack& tr = kv.second;
+    if (tr.hazard_hits < p_.car_confirm_hits) continue;
+    // C7: 이번 프레임에 측정이 없던 확정 차(가림·코스팅)는 마지막 측정 위치 + BT 속도·경과로 민다(경과 ≤ trk_track_timeout_s,
+    // 넘으면 위에서 지워짐). 멈춘 자리에 두면 다가오는 차가 실제보다 멀리 보인다. 생산자 코스팅 위치는 쓰지 않는다(D1).
+    const double age = std::max(trk_last_t_ - tr.last_t, 0.0);
+    const double v = tr.v + (tr.vel_ok ? tr.vel * age : 0.0);
+    Car car;
+    car.id = static_cast<int>(tr.id);
+    car.src = "trk";
+    car.vmin = v - 0.5 * tr.l;
+    car.vmax = v + 0.5 * tr.l;
+    const int mode = car.vmin > 0.0 ? 1 : (car.vmax < 0.0 ? -1 : 0);
+    car.v = mode > 0 ? car.vmin : (mode < 0 ? car.vmax : v);
+    car.speed = tr.vel;
+    car.u0 = tr.u - 0.5 * tr.w;
+    car.u1 = tr.u + 0.5 * tr.w;
+    trk_cars_.push_back(car);
+  }
+}
+
 // 건너는 중 차마다 충돌 예상(12-08 세분화). 차도 좌표에서 차량은 +u 로, 차는 v 방향으로 움직인다.
 //   차로 L = 차의 u 범위(보이는 폭이 좁으면 car_assumed_width_m 로 넓힘). 차량 차체 = u_e ± self_radius_m.
 //   이미 차로 안: 지금 멈춰도(정지 거리 포함) 차체 앞끝이 L 에서 car_commit_margin_m 를 못 떨어짐 → "go"(계속 주행)
@@ -595,7 +803,8 @@ std::string CrosswalkMonitor::carsText() const
   std::string s;
   char buf[64];
   for (const auto& c : out_.cars) {
-    std::snprintf(buf, sizeof(buf), "%s#%d %+.1fm %+.1fm/s", s.empty() ? "" : ", ", c.id, c.v, c.speed);
+    std::snprintf(buf, sizeof(buf), "%s#%s%d %+.1fm %+.1fm/s", s.empty() ? "" : ", ", c.src == "trk" ? "t" : "", c.id,
+                  c.v, c.speed);
     s += buf;
     if (!c.act.empty()) {
       std::snprintf(buf, sizeof(buf), " lane[%.1f,%.1f] t[%.1f,%.1f] %s", c.u0, c.u1, c.t_in, c.t_out, c.act.c_str());
@@ -719,6 +928,10 @@ void CrosswalkMonitor::enter(State s, double now, const std::string& why)
 
 const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input& in)
 {
+  // 자가 진단 정지 등으로 한동안 불리지 않았으면 '연속으로 비어 있던 시간'을 처음부터 센다(그 사이는 본 적이 없다)
+  if (now - last_update_t_ > 0.5) clear_since_.reset();
+  last_update_t_ = now;
+  out_.before_road = false;
   out_.hold = false;
   out_.speed_cap.reset();
   out_.assist = false;
@@ -738,6 +951,11 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
   out_.road = p_.watch_vehicles ? "" : "off";
   out_.yield = false;
   out_.yield_s = 0.0;
+  out_.road_src = (p_.road_source == "union" || p_.road_source == "perception") ? p_.road_source : "cloud";
+  out_.trk = "off";
+  out_.trk_tracks = 0;
+  out_.trk_coast = 0;
+  out_.cars_shadow.clear();
 
   if (!active()) {
     if (state_ != State::NONE) enter(State::NONE, now, p_.enable ? "no crosswalk polygons" : "disabled");
@@ -797,7 +1015,21 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     // pose/path 미상이면 APPROACH 유지
   }
 
-  updateRoad(in);   // 차도 물체 추적(APPROACH 부터 — 정지선에 서기 전에 속도가 잡히도록)
+  const bool perception = p_.road_source == "perception";
+  if (!perception) updateRoad(in);   // 차도 물체 추적(APPROACH 부터 — 정지선에 서기 전에 속도가 잡히도록)
+  updateTrk(in);    // 트래커 물체(GEN-1826): union 이면 판정에 더하고, 아니면 기록(cars_shadow)만
+  if (perception) {
+    road_known_ = trk_known_;
+    if (p_.watch_vehicles) out_.road = out_.trk == "off" ? "unknown: off" : out_.trk;
+    out_.road_tracks = out_.trk_tracks;
+    if (trk_known_) out_.cars = trk_cars_;
+  } else if (p_.road_source == "union") {
+    if (trk_known_) out_.cars.insert(out_.cars.end(), trk_cars_.begin(), trk_cars_.end());
+  } else {
+    out_.cars_shadow = trk_cars_;
+  }
+  // 출발 판단의 '차도 상태 앎': cloud·union 은 점군, perception 은 인지 결과가 신선한가. 인지 결과는 '못 봄'과 '없음'을
+  // 구분해 주지 않으므로 탐지 거리 밖의 차는 없는 것으로 보인다(탐지 거리는 실차에서 확인할 것).
   const bool road_clear = !p_.watch_vehicles || (road_known_ && out_.cars.empty());
 
   if (state_ == State::STOPPED) {
@@ -824,7 +1056,7 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     if (const auto c = findCandidate(in, target_)) out_.dist_to_stop = c->s_entry - p_.stop_offset_m - c->s_vehicle;
     const bool occ_clear = in.occ_points >= 0 && in.occ_points < p_.occupancy_min_points;
     // 신호를 인식했으면 신호를 따른다(초록 = 출발 가능, 빨강·노랑 = 대기). 아니면 현행 규칙.
-    const bool clear = sig == 3 ? true : (sig != 0 ? false
+    const bool clear = !in.depart_block.empty() ? false : sig == 3 ? true : (sig != 0 ? false
                        : (!p_.wait_pedestrians || (occ_clear && out_.peds.empty())) && road_clear);
     if (clear) {
       if (!clear_since_) clear_since_ = now;
@@ -848,9 +1080,9 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
       for (const auto& s : out_.peds) ids += (ids.empty() ? "" : ",") + s;
       const std::string occ = in.occ_points >= 0 ? std::to_string(in.occ_points) : "unknown: " + out_.occ_unknown;
       std::snprintf(why, sizeof(why),
-                    "crosswalk %s: waiting %.0f s (signal=%s occ=%s peds=[%s] road=%s cars=[%s]); holding before entry, "
+                    "crosswalk %s: waiting %.0f s (%s%ssignal=%s occ=%s peds=[%s] road=%s cars=[%s]); holding before entry, "
                     "operator attention requested",
-                    polys_[target_].id.c_str(), out_.stopped_s, out_.signal.c_str(), occ.c_str(), ids.c_str(), out_.road.c_str(),
+                    polys_[target_].id.c_str(), out_.stopped_s, in.depart_block.c_str(), in.depart_block.empty() ? "" : " ", out_.signal.c_str(), occ.c_str(), ids.c_str(), out_.road.c_str(),
                     carsText().c_str());
       out_.assist_msg = why;
       if (!last_assist_t_) out_.log.push_back(std::string("STOPPED wait_timeout: ") + why);
@@ -866,7 +1098,9 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     if (p_.watch_vehicles) {
       const bool must_stop = assessCars(in);
       std::string go_ids;
-      for (const auto& c : out_.cars) if (c.act == "go") go_ids += (go_ids.empty() ? "#" : ",#") + std::to_string(c.id);
+      for (const auto& c : out_.cars) {
+        if (c.act == "go") go_ids += (go_ids.empty() ? "#" : ",#") + std::string(c.src == "trk" ? "t" : "") + std::to_string(c.id);
+      }
       if (go_ids != go_logged_) {
         if (!go_ids.empty()) out_.log.push_back("CROSSING keep driving: already in the lane of " + go_ids + " [" + carsText() + "]");
         go_logged_ = go_ids;
@@ -930,7 +1164,13 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     }
   }
 
-  if (state_ == State::APPROACH) out_.speed_cap = p_.approach_speed;
+  if (state_ == State::APPROACH) {
+    out_.speed_cap = p_.approach_speed;
+    out_.before_road = true;
+  } else if (state_ == State::CROSSING && !entered_) {
+    const auto c = findCandidate(in, target_);
+    out_.before_road = c && c->s_entry - c->s_vehicle > 0.7;   // 앞끝이 아직 폴리곤 밖
+  }
   out_.state = state_;
   if (target_ >= 0) out_.poly_id = polys_[target_].id;
   else if (state_ == State::NONE && out_.log.empty()) out_.poly_id.clear();
@@ -954,18 +1194,27 @@ std::string CrosswalkMonitor::toJson() const
   j["still_s"] = std::round(out_.still_s * 100.0) / 100.0;
   j["road"] = out_.road;
   j["road_tracks"] = out_.road_tracks;
-  nlohmann::json cars = nlohmann::json::array();
-  for (const auto& c : out_.cars) {
-    nlohmann::json cj = {{"id", c.id}, {"v", std::round(c.v * 10.0) / 10.0}, {"speed", std::round(c.speed * 10.0) / 10.0}};
+  auto carJson = [](const Car& c) {
+    nlohmann::json cj = {{"id", c.id}, {"src", c.src}, {"v", std::round(c.v * 10.0) / 10.0},
+                         {"speed", std::round(c.speed * 10.0) / 10.0}};
     if (!c.act.empty()) {
       cj["act"] = c.act;
       cj["lane"] = {std::round(c.u0 * 10.0) / 10.0, std::round(c.u1 * 10.0) / 10.0};
       cj["t_in"] = std::round(c.t_in * 10.0) / 10.0;
       cj["t_out"] = std::round(c.t_out * 10.0) / 10.0;
     }
-    cars.push_back(cj);
-  }
+    return cj;
+  };
+  nlohmann::json cars = nlohmann::json::array();
+  for (const auto& c : out_.cars) cars.push_back(carJson(c));
   j["cars"] = cars;
+  j["road_src"] = out_.road_src;
+  j["trk"] = out_.trk;
+  j["trk_tracks"] = out_.trk_tracks;
+  j["trk_coast"] = out_.trk_coast;
+  nlohmann::json shadow = nlohmann::json::array();
+  for (const auto& c : out_.cars_shadow) shadow.push_back(carJson(c));
+  j["cars_shadow"] = shadow;
   j["yield"] = out_.yield;
   j["yield_s"] = std::round(out_.yield_s * 100.0) / 100.0;
   j["signal"] = out_.signal;

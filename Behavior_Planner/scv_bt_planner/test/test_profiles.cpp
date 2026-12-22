@@ -1,10 +1,8 @@
 #include <gtest/gtest.h>
 
 #include "scv_bt_planner/profiles.hpp"
-#include "scv_bt_planner/zone_table.hpp"
 
 using scv_bt_planner::Profiles;
-using scv_bt_planner::ZoneTable;
 
 #ifndef TEST_DATA_DIR
 #define TEST_DATA_DIR "."
@@ -13,31 +11,6 @@ using scv_bt_planner::ZoneTable;
 static const std::string DATA = TEST_DATA_DIR;
 // 패키지 config 는 test/data 의 한 단계 위 상위에 있다
 static const std::string PKG = DATA + "/../..";
-
-TEST(ZoneTable, LoadsAndDefaults)
-{
-  ZoneTable z;
-  std::string err;
-  ASSERT_TRUE(z.loadFromFile(DATA + "/graph_zones.json", &err)) << err;
-  EXPECT_EQ(z.nodeCount(), 4u);
-  EXPECT_EQ(z.size(), 3u);
-  EXPECT_EQ(z.zoneOf("N0001"), "sidewalk");    // 미지정 → 기본
-  EXPECT_EQ(z.zoneOf("N0002"), "road");
-  EXPECT_EQ(z.zoneOf("N0003"), "crosswalk");
-  EXPECT_EQ(z.zoneOf("N0004"), "gps_denied");
-  EXPECT_EQ(z.zoneOf("NOPE"), "sidewalk");
-  EXPECT_TRUE(z.isKnownZone("shared_road"));
-  EXPECT_FALSE(z.isKnownZone("moon"));
-}
-
-TEST(ZoneTable, BadInput)
-{
-  ZoneTable z;
-  std::string err;
-  EXPECT_FALSE(z.loadFromString("not json", &err));
-  EXPECT_FALSE(z.loadFromFile(DATA + "/missing.json", &err));
-  EXPECT_EQ(z.zoneOf("N0002"), "sidewalk");
-}
 
 TEST(Profiles, BaselineFromSmppiYaml)
 {
@@ -81,13 +54,13 @@ TEST(Profiles, OverlayLayersOnTop)
   EXPECT_DOUBLE_EQ(s.at("max_linear_velocity"), 1.0);
   EXPECT_EQ(code, 20);
   auto cw = p.compute("crosswalk", &desc, &code);
-  EXPECT_DOUBLE_EQ(cw.at("max_linear_velocity"), 0.8);
+  EXPECT_DOUBLE_EQ(cw.at("max_linear_velocity"), 1.0) << "횡단 속도는 상한으로만 정한다";
   EXPECT_EQ(code, 22);
   EXPECT_NE(desc.find("crosswalk"), std::string::npos);
-  // 보행자 혼재: obstacle_weight ×1.5
-  auto sh = p.compute("shared_road");
-  EXPECT_DOUBLE_EQ(sh.at("obstacle_weight"), 150.0);
-  EXPECT_DOUBLE_EQ(sh.at("max_linear_velocity"), 0.5);
+  auto y = p.compute("yield_person");
+  EXPECT_DOUBLE_EQ(y.at("obstacle_weight"), 150.0);
+  EXPECT_DOUBLE_EQ(y.at("max_linear_velocity"), 1.0);
+  for (const char* gone : {"road", "shared_road", "gps_denied"}) EXPECT_EQ(p.overlay(gone), nullptr);
   // 미지 오버레이 → 무시
   auto un = p.compute("moon", &desc, &code);
   EXPECT_DOUBLE_EQ(un.at("max_linear_velocity"), 1.0);
