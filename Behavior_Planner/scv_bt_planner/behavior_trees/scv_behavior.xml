@@ -21,7 +21,8 @@
       </Fallback>
 
       <!-- 2. 자가 진단: 차량 하드웨어(/hunter_status 의 error_code·모터 드라이버·배터리·수신 끊김) 이상이면
-              Hold(항상 FAILURE) 로 정지를 유지한다. 비상정지 래치가 아니라 pause 갱신이라 원인이 사라지면 풀린다. -->
+              Hold(항상 FAILURE) 로 정지를 유지한다. 비상정지 래치가 아니라 pause 갱신이라 원인이 사라지면 풀린다.
+              상태 수신만 끊긴 경우는 횡단 중이면 건넌 뒤에 정지한다(고장 보고는 바로 정지). -->
       <Fallback name="SelfDiagnosis">
         <VehicleHealthy/>
         <Hold reason="self_diagnosis"/>

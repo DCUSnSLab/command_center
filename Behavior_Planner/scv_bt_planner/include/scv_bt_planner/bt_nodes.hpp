@@ -69,6 +69,7 @@ struct Context {
   bool need_publish_waypoints = false;
   bool hold = false;                 // Hold 노드가 정지 유지 중(자가 진단 이상 등) — 정체 에스컬레이션 대상 아님
   std::string hold_reason;
+  std::string hold_deferred;         // 횡단 중이라 미룬 정지 사유(상태 수신 끊김). 비어 있으면 없음
   std::vector<std::string> blocked_actions;
   std::vector<PauseRequest> pause_requests;
   std::optional<std::string> localization_hint;
@@ -128,6 +129,8 @@ private: Context& ctx_;
 };
 
 // 차량 자가 진단: 차체 상태(/hunter_status)에 이상이 없으면 SUCCESS. 이상이면 FAILURE + ctx.hold_reason 에 사유.
+// 예외: 상태 수신만 끊겼고 횡단 중(CROSSING)이면 차도 위에 서지 않도록 SUCCESS — 횡단을 마치면 그때 FAILURE.
+// 고장이 보고된 경우(모터·조향·배터리)는 횡단 중이라도 바로 FAILURE.
 class VehicleHealthy : public BT::ConditionNode {
 public:
   VehicleHealthy(const std::string& n, const BT::NodeConfig& c, Context& ctx) : BT::ConditionNode(n, c), ctx_(ctx) {}

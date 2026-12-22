@@ -221,6 +221,18 @@ TEST(Tree, SelfDiagnosisHoldsOnVehicleFault)
   }
 }
 
+TEST(SelfDiag, CommLossVersusFault)
+{
+  SelfDiagnosis d;
+  d.onStatus(1.0, 0, 26.0, 0);
+  EXPECT_FALSE(d.evaluate(1.0).comm_only);
+  EXPECT_TRUE(d.evaluate(3.0).comm_only) << "정상이다가 끊김";
+  d.onStatus(4.0, SelfDiagnosis::ERR_MOTOR_DRIVER, 26.0, 0);
+  EXPECT_FALSE(d.evaluate(4.0).comm_only);
+  EXPECT_EQ(d.evaluate(6.0).reason, "vehicle_status_stale");
+  EXPECT_FALSE(d.evaluate(6.0).comm_only) << "고장 보고 뒤 끊기면 고장으로 본다";
+}
+
 TEST(SelfDiag, RulesAndMasks)
 {
   SelfDiagnosis d;
@@ -584,6 +596,59 @@ TEST(Tree, CrosswalkDistanceUnaffectedByGoalAdvance)
       EXPECT_NEAR(*f.ctx.crosswalk.output().dist_to_stop, 11.0 - x, 1e-6) << "off=" << off << " cur=" << cur;
       EXPECT_FALSE(f.ctx.crosswalk_hold) << "정지선 0.4 m 이상 앞에서는 서지 않는다";
     }
+  }
+}
+
+TEST(Tree, StatusLossWhileCrossingHoldsAfterCrossing)
+{
+  // 정지선에서 출발(CROSSING)시킨 뒤 상태 수신이 끊기는 경우와 고장이 보고되는 경우
+  auto crossing = [](Fixture& f) {
+    f.mission(straight(7), 3, 3.0);
+    withCrosswalk(f, 10.9);
+    double t = 100.0;
+    for (; t < 110.0 && f.ctx.crosswalk.state() != CrosswalkMonitor::State::CROSSING; t += 0.05) {
+      f.ctx.self_diag.onStatus(t, 0, 26.0, 0);
+      f.ctx.crosswalk_in.speed = 0.0;
+      f.tick(t);
+    }
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::CROSSING);
+    f.ctx.crosswalk_in.pose = xw::Pt{13.0, 0.0};
+    return t;
+  };
+  {
+    Fixture f;
+    double t = crossing(f) + 2.0;   // 마지막 상태에서 2 s (> timeout 1 s)
+    EXPECT_EQ(f.tick(t), BT::NodeStatus::SUCCESS) << "차도 위에서는 멈추지 않는다";
+    EXPECT_FALSE(f.ctx.hold);
+    EXPECT_EQ(f.ctx.hold_deferred, "vehicle_status_stale");
+    EXPECT_EQ(f.ctx.behavior_name, "crosswalk");
+    f.ctx.crosswalk_in.pose = xw::Pt{17.2, 0.0};   // 폴리곤(x=16) 을 1 m 넘게 지남
+    f.tick(t + 0.05);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::NONE);
+    EXPECT_EQ(f.tick(t + 0.10), BT::NodeStatus::FAILURE) << "건넌 뒤에는 멈춘다";
+    EXPECT_TRUE(f.ctx.hold);
+    EXPECT_TRUE(f.ctx.hold_deferred.empty());
+    EXPECT_EQ(f.ctx.behavior_name, "HOLD:self_diagnosis:vehicle_status_stale");
+  }
+  {
+    Fixture f;
+    const double t = crossing(f);
+    f.ctx.self_diag.onStatus(t, SelfDiagnosis::ERR_STEER_ENCODER, 26.0, 0);
+    EXPECT_EQ(f.tick(t), BT::NodeStatus::FAILURE) << "고장은 차도 위라도 바로 정지";
+    EXPECT_TRUE(f.ctx.hold);
+    EXPECT_EQ(f.tick(t + 2.0), BT::NodeStatus::FAILURE) << "고장 뒤 끊겨도 정지 유지";
+  }
+  {
+    // 정지선에서 기다리는 중(STOPPED)에 끊기면 출발하지 않는다
+    Fixture f;
+    f.mission(straight(7), 3, 3.0);
+    withCrosswalk(f, 10.9);
+    f.ctx.self_diag.onStatus(100.0, 0, 26.0, 0);
+    f.tick(100.0);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::STOPPED);
+    for (double t = 101.1; t < 110.0; t += 0.05) EXPECT_EQ(f.tick(t), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::STOPPED);
+    EXPECT_TRUE(f.ctx.hold);
   }
 }
 

@@ -153,6 +153,11 @@ gtest 는 ROS 없이 돈다: `test_path_manager`(합류 규칙 동등성) · `te
 
 이상이면 `Hold` 가 `/pause_command`(0.6 s)를 0.2 s 마다 다시 내 정지를 유지한다(`/bt/behavior` = `HOLD:self_diagnosis:<사유>`,
 로그 `[HOLD]`). `/emergency_stop` 래치가 아니라서 원인이 사라지면 바로 주행으로 돌아가고, 정지 중에는 정체 에스컬레이션이 돌지 않는다.
+
+**횡단 중(CROSSING)**: 고장이 보고되면(오류 비트·모터 드라이버·배터리) 차도 위라도 바로 멈춘다. 상태 수신만 끊겼고 마지막 상태가
+정상이었으면 횡단을 마친 뒤(폴리곤을 `exit_margin_m` 지나면) 멈춘다 — 로그 `[HOLD] … 횡단 중이라 미룸`. 미루는 동안에도 차량 감시와
+양보 정지는 그대로 돈다(속도는 위치 토픽 twist 로 대신한다). 2026-12-22 결정.
+
 비트 정의는 ugv_sdk `agilex_message.h`. 12-17 차량 bag 9개(각 앞 30 s 표본)에서 `error_code` 0, `driver_state` 0x40(enabled),
 50 Hz(최대 간격 0.28 s), 26.5~27.9 V 로 기본값에 걸리지 않았다. 시동 직후·자율 모드 전환 때는 확인하지 않았다. 끄려면 `self_diag.enable:=false`.
 

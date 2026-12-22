@@ -39,6 +39,7 @@ public:
   struct Result {
     bool ok = true;
     std::string reason;   // ok 면 빈 문자열
+    bool comm_only = false;   // 이상이 '상태를 못 받음'뿐이고 마지막으로 받은 상태는 정상이었다
   };
 
   void setParams(const Params& p) { p_ = p; }
@@ -55,13 +56,24 @@ public:
     Result r;
     if (!p_.enable) return r;
     if (!seen_) {
-      if (p_.require_status) { r.ok = false; r.reason = "no_vehicle_status"; }
+      if (p_.require_status) { r.ok = false; r.reason = "no_vehicle_status"; r.comm_only = true; }
       return r;
     }
-    char buf[64];
+    r = lastStatus();
     if (now - last_t_ > p_.timeout_s) {
+      r.comm_only = r.ok;   // 끊기기 직전에 고장이 보고됐으면 단순 끊김으로 보지 않는다
       r.ok = false; r.reason = "vehicle_status_stale";
-    } else if (error_code_ & static_cast<uint16_t>(p_.fault_mask)) {
+    }
+    return r;
+  }
+
+private:
+  // 마지막으로 받은 상태의 판정(수신 시각은 보지 않는다)
+  Result lastStatus() const
+  {
+    Result r;
+    char buf[64];
+    if (error_code_ & static_cast<uint16_t>(p_.fault_mask)) {
       std::snprintf(buf, sizeof(buf), "error_code_0x%04X", error_code_ & static_cast<uint16_t>(p_.fault_mask));
       r.ok = false; r.reason = buf;
     } else if (drivers_ & static_cast<uint8_t>(p_.driver_fault_mask)) {
@@ -74,7 +86,6 @@ public:
     return r;
   }
 
-private:
   Params p_;
   bool seen_ = false;
   double last_t_ = 0.0, battery_v_ = 0.0;

@@ -20,6 +20,7 @@ void Context::resetTick()
   need_publish_waypoints = false;
   hold = false;
   hold_reason.clear();
+  hold_deferred.clear();
   blocked_actions.clear();
   pause_requests.clear();
   localization_hint.reset();
@@ -91,6 +92,10 @@ BT::NodeStatus VehicleHealthy::tick()
 {
   const auto r = ctx_.self_diag.evaluate(ctx_.now);
   if (r.ok) return BT::NodeStatus::SUCCESS;
+  if (r.comm_only && ctx_.crosswalk.active() && ctx_.crosswalk.state() == CrosswalkMonitor::State::CROSSING) {
+    ctx_.hold_deferred = r.reason;
+    return BT::NodeStatus::SUCCESS;
+  }
   ctx_.hold_reason = r.reason;
   return BT::NodeStatus::FAILURE;
 }

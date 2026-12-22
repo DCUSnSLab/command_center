@@ -1226,6 +1226,10 @@ private:
     if (ctx_.hold) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "[HOLD] %s — 정지 유지", ctx_.hold_reason.c_str());
     }
+    if (!ctx_.hold_deferred.empty()) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "[HOLD] %s — 횡단 중이라 미룸, 건넌 뒤 정지",
+                           ctx_.hold_deferred.c_str());
+    }
     for (const auto& pr : ctx_.pause_requests) sendPause(pr.duration, pr.node_id, pr.reason, pr.quiet);
 
     // 행동 프로필 → MPPIParams (변경 시에만)
