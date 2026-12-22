@@ -566,6 +566,27 @@ TEST(Tree, CrosswalkPolylineAtPathStart)
   }
 }
 
+TEST(Tree, CrosswalkDistanceUnaffectedByGoalAdvance)
+{
+  // 노드는 1.6 m 앞에서 도달 처리된다 — 목표가 다음 노드로 넘어가도 정지선(x=11)까지 거리는 그대로여야 한다.
+  // 노드 위치를 0.1 m 씩 옮겨 가며(간격 2 m) 도달 직후 상황을 모두 본다.
+  for (double off = 0.0; off < 2.0; off += 0.1) {
+    std::vector<PathNode> v;
+    for (int i = 0; i < 14; ++i) v.push_back(node("N" + std::to_string(i), off + 2.0 * i, 0.0));
+    for (int cur = 1; cur < 8; ++cur) {
+      const double x = v[cur - 1].x - 1.55;   // 직전 노드가 방금 도달 처리됨
+      if (x < -1.5 || x > 10.6) continue;
+      Fixture f;
+      f.mission(v, cur, 3.0);
+      withCrosswalk(f, x);
+      f.tick(100.0);
+      ASSERT_TRUE(f.ctx.crosswalk.output().dist_to_stop.has_value()) << "off=" << off << " cur=" << cur;
+      EXPECT_NEAR(*f.ctx.crosswalk.output().dist_to_stop, 11.0 - x, 1e-6) << "off=" << off << " cur=" << cur;
+      EXPECT_FALSE(f.ctx.crosswalk_hold) << "정지선 0.4 m 이상 앞에서는 서지 않는다";
+    }
+  }
+}
+
 // 틱 비용 벤치마크: 1,000 s 분량(20 Hz × 20,000틱)의 보도 직진 + 회전 혼합. 결과는 ctest 속성과 stdout 으로.
 TEST(Tree, TickCostBenchmark)
 {

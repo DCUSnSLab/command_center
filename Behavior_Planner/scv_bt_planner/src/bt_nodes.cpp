@@ -161,7 +161,10 @@ BT::NodeStatus CrosswalkStop::tick()
     }
     return BT::NodeStatus::FAILURE;
   }
-  // 경로 polyline(map): 직전 노드(있으면) → 현재 목표 → 이후. 노드 좌표는 절대 UTM 이라 datum 을 뺀다.
+  // 경로 polyline(map): 이미 지난 노드 몇 개 → 현재 목표 → 이후. 노드 좌표는 절대 UTM 이라 datum 을 뺀다.
+  // 노드는 goal_distance_via(1.6 m) 앞에서 도달 처리되므로 목표가 넘어간 직후 차량은 아직 직전 노드보다 뒤에 있다.
+  // 직전 노드부터 만들면 차량 투영이 s=0 에 잘려 정지선까지 거리가 최대 1.6 m 짧게 나오고 그만큼 일찍 선다
+  // (12-22 폐루프: 실제 +0.57 m 를 -1.00 m 로 계산). 그래서 뒤로 kBackM 이상 이어 붙인다.
   auto& line = ctx_.crosswalk_in.path;
   line.clear();
   if (ctx_.map_origin_utm && ctx_.path.hasPath()) {
@@ -169,16 +172,22 @@ BT::NodeStatus CrosswalkStop::tick()
     const int cur = ctx_.path.currentIndex();
     const double oe = ctx_.map_origin_utm->first, on = ctx_.map_origin_utm->second;
     const double horizon = m.params().lookahead_m + 30.0;   // 차량 투영 여유 포함
-    double acc = 0.0;
-    for (int i = std::max(cur - 1, 0); i < static_cast<int>(nodes.size()); ++i) {
+    constexpr double kBackM = 5.0;
+    const int prev = std::max(cur - 1, 0);
+    int start = prev;
+    for (double back = 0.0; start > 0 && back < kBackM; --start) {
+      back += std::hypot(nodes[start].x - nodes[start - 1].x, nodes[start].y - nodes[start - 1].y);
+    }
+    double acc = 0.0;   // 직전 노드부터 센다(뒤로 붙인 길이는 앞쪽 범위를 줄이지 않는다)
+    for (int i = start; i < static_cast<int>(nodes.size()); ++i) {
       const xw::Pt p{nodes[i].x - oe, nodes[i].y - on};
-      if (!line.empty()) acc += std::hypot(p.x - line.back().x, p.y - line.back().y);
+      if (i > prev) acc += std::hypot(p.x - line.back().x, p.y - line.back().y);
       line.push_back(p);
       if (acc > horizon) break;
     }
-    // 직전 노드가 없고(경로 시작) 차량이 첫 노드보다 뒤에 있으면 차량 위치에서 시작한다 — 투영이 s=0 에 잘려
+    // 경로 첫 노드부터 시작하는데 차량이 그보다 뒤에 있으면 차량 위치에서 시작한다 — 투영이 s=0 에 잘려
     // 정지선까지 거리를 짧게 잡지 않도록. (차량이 이미 첫 노드를 지났으면 붙이지 않는다: 경로가 되돌아가게 된다)
-    if (cur == 0 && ctx_.crosswalk_in.pose && line.size() >= 2) {
+    if (start == 0 && ctx_.crosswalk_in.pose && line.size() >= 2) {
       const xw::Pt& v = *ctx_.crosswalk_in.pose;
       const double dot = (v.x - line[0].x) * (line[1].x - line[0].x) + (v.y - line[0].y) * (line[1].y - line[0].y);
       if (dot < 0.0) line.insert(line.begin(), v);

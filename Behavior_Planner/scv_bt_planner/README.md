@@ -9,6 +9,10 @@ SCV 행동 플래너의 BehaviorTree.CPP(v4) 신축본. `simple_behavior_planner
 > 뺐다. 따라서 `simple_behavior_planner` 와의 **결정 동등성은 더 이상 목표가 아니다**(아래 본문에 남은 "동등성" 표현은 종전 설계의 설명).
 > 루트 순서: `SafetyGuards → SelfDiagnosis → MissionReady → BehaviorSelector → RefreshWaypoints` (그림 `docs/diagrams/bt_2_tree_order.svg`,
 > `bt_5_behavior_select.svg`). 설계 문서: claude.ai/artifact/BFLHvg8jxnqx1Kv1hnXuBC (2026-09-28).
+>
+> **2026-12-22 정지 거리 수정.** 경유점은 1.6 m 앞에서 도달 처리되는데, 횡단보도 경로선을 직전 노드부터 만들어 그 순간 차량 투영이 잘렸다.
+> 정지선까지 거리가 짧게 계산돼 일찍 섰다(폐루프에서 노드 간격 2 m 일 때 0.45 m, 1 m 일 때 1.45 m 앞). 지난 노드를 5 m 이상 이어 붙여
+> 고쳤다(`CrosswalkStop`, 시험 `CrosswalkDistanceUnaffectedByGoalAdvance`). PR #33 의 b1509ff 에는 이 결함이 남아 있다.
 
 ## 구성
 
