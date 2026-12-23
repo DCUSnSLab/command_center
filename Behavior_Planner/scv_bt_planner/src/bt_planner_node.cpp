@@ -308,13 +308,17 @@ private:
     // 출발 조건(12-08 개정): 차량은 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상 = 차도에서 접근하는 차량.
     declare_parameter("crosswalk.wait_pedestrians", false);       // true = 폴리곤 점유·보행자가 비어야 출발(종전)
     declare_parameter("crosswalk.vehicle.enable", true);
-    // 차량 판정 소스: perception = 인지 모듈 물체(기본) | cloud = 계획기 자체 점군 군집(비교용) | union = 둘 다
-    declare_parameter("crosswalk.vehicle.source", "perception");
+    // 차량 판정 소스: union = 인지 모듈 물체 + 계획기 자체 점군 군집(기본) | perception = 인지 모듈만 | cloud = 점군만
+    declare_parameter("crosswalk.vehicle.source", "union");
     declare_parameter("crosswalk.vehicle.trk_track_timeout_s", 1.0);
     declare_parameter("crosswalk.vehicle.trk_gate_m", 2.5);
+    declare_parameter("crosswalk.vehicle.trk_min_travel_m", 1.5);
+    declare_parameter("crosswalk.vehicle.sight_hold_s", 3.0);
+    declare_parameter("crosswalk.vehicle.escape_margin_s", 0.3);
+    declare_parameter("crosswalk.vehicle.intrude_max_m", 0.5);
     declare_parameter("crosswalk.vehicle.trk_max_speed", 20.0);
     declare_parameter("crosswalk.vehicle.cloud_topic", "/velodyne_points");
-    declare_parameter("crosswalk.vehicle.watch_range_m", 25.0);
+    declare_parameter("crosswalk.vehicle.watch_range_m", 35.0);
     declare_parameter("crosswalk.vehicle.edge_margin_m", 0.3);
     declare_parameter("crosswalk.vehicle.min_speed", 1.5);
     declare_parameter("crosswalk.vehicle.cluster_cell_m", 0.5);
@@ -423,11 +427,15 @@ private:
     cp.ego_decel = get_parameter("crosswalk.vehicle.ego_decel").as_double();
     cp.road_source = get_parameter("crosswalk.vehicle.source").as_string();
     if (cp.road_source != "perception" && cp.road_source != "cloud" && cp.road_source != "union") {
-      RCLCPP_ERROR(get_logger(), "crosswalk.vehicle.source='%s' 모름 — perception 으로 대체", cp.road_source.c_str());
-      cp.road_source = "perception";
+      RCLCPP_ERROR(get_logger(), "crosswalk.vehicle.source='%s' 모름 — union 으로 대체", cp.road_source.c_str());
+      cp.road_source = "union";
     }
     cp.trk_track_timeout_s = get_parameter("crosswalk.vehicle.trk_track_timeout_s").as_double();
     cp.trk_gate_m = get_parameter("crosswalk.vehicle.trk_gate_m").as_double();
+    cp.trk_min_travel_m = get_parameter("crosswalk.vehicle.trk_min_travel_m").as_double();
+    cp.car_sight_hold_s = get_parameter("crosswalk.vehicle.sight_hold_s").as_double();
+    cp.car_escape_margin_s = get_parameter("crosswalk.vehicle.escape_margin_s").as_double();
+    cp.car_intrude_max_m = get_parameter("crosswalk.vehicle.intrude_max_m").as_double();
     cp.trk_max_speed = get_parameter("crosswalk.vehicle.trk_max_speed").as_double();
     ctx_.crosswalk.setParams(cp);
     ctx_.crosswalk_pause_sec = get_parameter("crosswalk.pause_sec").as_double();

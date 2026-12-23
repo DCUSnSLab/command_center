@@ -112,7 +112,7 @@ z
    </g>
    <g id="text_2">
     <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 62.778801)">횡단보도 상태기가 동작 중 (semantic 지도)</text>
-    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 72.462238)">차 확인은 인지 모듈 결과</text>
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'" transform="translate(177.709091 72.462238)">차 확인: 인지 모듈 + 라이다</text>
    </g>
    <g id="patch_8">
     <path d="M 381.390596 64.200519 

@@ -358,6 +358,7 @@ void CrosswalkMonitor::clearRoad()
   road_last_t_ = -1.0;
   road_known_ = false;
   trk_.clear();
+  sights_.clear();
   trk_cars_.clear();
   trk_last_t_ = -1.0;
   trk_known_ = false;
@@ -619,8 +620,10 @@ void CrosswalkMonitor::updateTrk(const Input& in)
   trk_cars_.clear();
   out_.trk_tracks = 0;
   out_.trk_coast = 0;
+  out_.car_unsure = false;
   auto reset = [&](const std::string& why) {
     trk_.clear();
+    sights_.clear();
     trk_last_t_ = -1.0;
     trk_known_ = false;
     out_.trk = why;
@@ -637,12 +640,13 @@ void CrosswalkMonitor::updateTrk(const Input& in)
     if (!(fr.t >= 0.0) || !std::isfinite(fr.fix_yaw)) continue;
     if (fr.session != trk_session_) {      // 생산자 재기동·리셋(C4): id 가 다시 쓰이므로 이력·시각 기준을 버린다
       trk_.clear();
+      sights_.clear();
       trk_last_t_ = -1.0;
       trk_session_ = fr.session;
     }
     if (trk_last_t_ >= 0.0 && fr.t <= trk_last_t_) {
       if (fr.t == trk_last_t_) continue;   // 같은 stamp 중복
-      trk_.clear();                        // 시각 역행(재생 반복·트래커 재기동) → 이력 초기화
+      sights_.clear(); trk_.clear();       // 시각 역행(재생 반복·트래커 재기동) → 이력 초기화
     }
     trk_last_t_ = fr.t;
     const double t = fr.t;
@@ -685,6 +689,8 @@ void CrosswalkMonitor::updateTrk(const Input& in)
       tr.cls = o.cls;
       tr.u = f.u(o.c); tr.v = f.v(o.c); tr.l = l; tr.w = w;
       tr.hist.push_back({t, o.cf.x, o.cf.y});
+      if (!tr.born) { tr.born = true; tr.t0 = t; tr.x0 = o.cf.x; tr.y0 = o.cf.y; }
+      if (std::hypot(o.cf.x - tr.x0, o.cf.y - tr.y0) >= p_.trk_min_travel_m) tr.travelled = true;
       // 측정 샘플은 창 밖이어도 3개까지는 남긴다 — C7 로 측정 프레임만 쌓으므로 검출이 듬성하면(3 스캔에 1번) 0.5 s 창에
       // 3개가 안 모여 속도·꾸준함을 영영 못 정한다(12-10 검토). 오래된 샘플은 수명(trk_track_timeout_s)이 막는다.
       while (tr.hist.size() > 3 && t - tr.hist.front().t > p_.car_vel_window_s + 1e-9) tr.hist.pop_front();
@@ -720,8 +726,20 @@ void CrosswalkMonitor::updateTrk(const Input& in)
       // 확정을 0 으로 되돌려 차가 0.2–0.4 s 사라지던 것(12-10 검토). 판정 가능한 창이 '안 움직임'을 보여야 푼다.
       const bool determined = vel_now && tr.hist.size() >= 3;
       if (determined || tr.hazard_hits < p_.car_confirm_hits)
-        tr.hazard_hits = (moving && (toward || in_band)) ? tr.hazard_hits + 1 : 0;
+        tr.hazard_hits = (moving && tr.travelled && (toward || in_band)) ? tr.hazard_hits + 1 : 0;
+      if (p_.car_sight_hold_s > 0.0 && o.cls != xw::OBJ_PEDESTRIAN && o.cls != xw::OBJ_CYCLIST) {
+        // 서 있음 = 0.5 s 넘게 전에도 거의 같은 자리에 차가 보였다(번호는 따지지 않는다). 멀어짐 = 속도를 정했고 다가오지 않음
+        // 느림 = 1.5 s 넘게 이어 본 끝에 잰 속도가 차 기준보다 느림
+        bool ok = (moving && !toward && !in_band) || (determined && t - tr.t0 >= 1.5 && std::fabs(tr.vel) < p_.car_min_speed);
+        for (const auto& q : sights_) {
+          const double dt = t - q.t, d = std::hypot(o.cf.x - q.p.x, o.cf.y - q.p.y);
+          if (dt >= 0.5 && d <= 2.0 && d <= 0.5 * p_.car_min_speed * dt) { ok = true; break; }
+        }
+        if (ok) for (auto& q : sights_) if (q.id == o.id) q.ok = true;
+        sights_.push_back({t, o.cf, o.id, ok});
+      }
     }
+    while (!sights_.empty() && t - sights_.front().t > std::max(8.0, p_.car_sight_hold_s)) sights_.pop_front();
     for (auto it = trk_.begin(); it != trk_.end();) {
       if (t - it->second.last_t > p_.trk_track_timeout_s) it = trk_.erase(it);
       else ++it;
@@ -730,6 +748,13 @@ void CrosswalkMonitor::updateTrk(const Input& in)
   trk_known_ = trk_last_t_ >= 0.0;
   out_.trk = trk_known_ ? "ok" : "unknown: no data";
   out_.trk_tracks = static_cast<int>(trk_.size());
+  // 같은 자리가 나중에 '서 있음'으로 확인되면 앞선 미확인은 푼다
+  for (const auto& q : sights_) {
+    if (q.ok || trk_last_t_ - q.t > p_.car_sight_hold_s) continue;
+    const bool settled = std::any_of(sights_.begin(), sights_.end(), [&](const Sight& z) {
+      return z.ok && z.t > q.t && std::hypot(z.p.x - q.p.x, z.p.y - q.p.y) <= 2.0; });
+    if (!settled) { out_.car_unsure = true; break; }
+  }
   for (const auto& kv : trk_) {
     const TrkTrack& tr = kv.second;
     if (tr.hazard_hits < p_.car_confirm_hits) continue;
@@ -789,8 +814,15 @@ bool CrosswalkMonitor::assessCars(const Input& in)
     c.t_out = t_out;
     if (t_out < 0.0) { c.act = "clear"; continue; }                 // 이미 경로를 지나감
     if (ue - r > l1 + m) { c.act = "clear"; continue; }             // 차량이 그 차로를 지남
-    if (ue + r + d_stop > l0 - p_.car_commit_margin_m) { c.act = "go"; continue; }   // 이미 차로 안 → 주행 우선
     const double te_in = (l0 - m - r - ue) / v_plan, te_out = (l1 + m + r - ue) / v_plan;
+    const double front = ue + r + d_stop;                            // 지금 서면 차체 앞끝이 닿는 곳
+    if (front > l0 - p_.car_commit_margin_m) {                       // 이미 차로 안 → 주행 우선
+      const bool escapes = te_out + p_.car_escape_margin_s <= c.t_in;
+      if (escapes || p_.car_intrude_max_m <= 0.0 || front > l0 + p_.car_intrude_max_m) { c.act = "go"; continue; }
+      c.act = "stop";                                                // 못 빠져나가고 지금 서면 거의 안 막는다
+      stop = true;
+      continue;
+    }
     const bool overlap = te_in - p_.car_time_margin_s <= t_out && c.t_in <= te_out + p_.car_time_margin_s;
     c.act = overlap ? "stop" : "clear";
     stop = stop || overlap;
@@ -955,6 +987,7 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
   out_.trk = "off";
   out_.trk_tracks = 0;
   out_.trk_coast = 0;
+  out_.car_unsure = false;
   out_.cars_shadow.clear();
 
   if (!active()) {
@@ -1017,7 +1050,7 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
 
   const bool perception = p_.road_source == "perception";
   if (!perception) updateRoad(in);   // 차도 물체 추적(APPROACH 부터 — 정지선에 서기 전에 속도가 잡히도록)
-  updateTrk(in);    // 트래커 물체(GEN-1826): union 이면 판정에 더하고, 아니면 기록(cars_shadow)만
+  updateTrk(in);    // 트래커 물체(GEN-1826): perception·union 이면 판정에 쓰고, cloud 면 기록(cars_shadow)만
   if (perception) {
     road_known_ = trk_known_;
     if (p_.watch_vehicles) out_.road = out_.trk == "off" ? "unknown: off" : out_.trk;
@@ -1025,12 +1058,15 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     if (trk_known_) out_.cars = trk_cars_;
   } else if (p_.road_source == "union") {
     if (trk_known_) out_.cars.insert(out_.cars.end(), trk_cars_.begin(), trk_cars_.end());
+    // 출발은 둘 다 살아 있을 때만: 인지 결과가 없거나 오래되면 점군에 차가 없어도 출발하지 않는다(perception 과 같은 규칙)
+    if (p_.watch_vehicles && road_known_ && !trk_known_) out_.road = "perception " + (out_.trk == "off" ? std::string("unknown: off") : out_.trk);
+    road_known_ = road_known_ && trk_known_;
   } else {
     out_.cars_shadow = trk_cars_;
   }
-  // 출발 판단의 '차도 상태 앎': cloud·union 은 점군, perception 은 인지 결과가 신선한가. 인지 결과는 '못 봄'과 '없음'을
+  // 출발 판단의 '차도 상태 앎': cloud 는 점군, perception 은 인지 결과, union 은 둘 다 신선한가. 인지 결과는 '못 봄'과 '없음'을
   // 구분해 주지 않으므로 탐지 거리 밖의 차는 없는 것으로 보인다(탐지 거리는 실차에서 확인할 것).
-  const bool road_clear = !p_.watch_vehicles || (road_known_ && out_.cars.empty());
+  const bool road_clear = !p_.watch_vehicles || (road_known_ && out_.cars.empty() && !(out_.car_unsure && p_.road_source != "cloud"));
 
   if (state_ == State::STOPPED) {
     out_.hold = true;
@@ -1212,6 +1248,7 @@ std::string CrosswalkMonitor::toJson() const
   j["trk"] = out_.trk;
   j["trk_tracks"] = out_.trk_tracks;
   j["trk_coast"] = out_.trk_coast;
+  j["car_unsure"] = out_.car_unsure;
   nlohmann::json shadow = nlohmann::json::array();
   for (const auto& c : out_.cars_shadow) shadow.push_back(carJson(c));
   j["cars_shadow"] = shadow;

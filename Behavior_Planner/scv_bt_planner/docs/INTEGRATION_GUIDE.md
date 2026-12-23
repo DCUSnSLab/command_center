@@ -50,7 +50,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 - SelectBehavior(Fallback, 위에서부터 처음 맞는 하나): Crosswalk → EnvironmentUnsafe → PersonOncoming → OvertakePerson(판단 기록만, 항상 FAILURE) → PersonFollow → FollowPath. 조건·동작 표는 README "행동 선택" 절.
 - EnvironmentUnsafe·PersonOncoming·PersonFollow 는 공통 노드 `SafetyLimit` 이 환경·사람 제한을 함께 적용한다(가장 낮은 상한, 사람 앞 정지 포함). 가지 순서를 바꿔도 사람 앞 정지는 유지된다.
 - graph 지도에서는 노드 위치·연결만 읽는다. 노드 유형(node_type)과 구역(zone)은 쓰지 않는다. 런치 인자 `map_file_path` 는 호환용으로 받기만 한다.
-- 사람·차량 탐지는 인지 모듈(`/tracked_objects_3d`), 나머지 상황은 이 노드가 직접 판단한다(`situation.{hpp,cpp}`, ROS 무의존).
+- 사람·차량 탐지는 인지 모듈(`/tracked_objects_3d`)이 맡고, 횡단보도의 차 확인만 라이다 점군을 함께 본다. 나머지 상황은 이 노드가 직접 판단한다(`situation.{hpp,cpp}`, ROS 무의존).
 - 횡단보도(4-1절): semantic crosswalk 폴리곤이 있을 때만 `CrosswalkStop` 이 동작한다. 폴리곤이 없는 지도에서는 횡단보도 동작이 없다.
 - Hold 중에는 새 MPPIParams 를 보내지 않고 마지막 설정을 유지한다.
 - 그림: `docs/diagrams/bt_2_tree_order.svg`(루트 5단계), `bt_5_behavior_select.svg`(행동 선택).
@@ -62,7 +62,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 |---|---|
 | 켜지는 조건 | `crosswalk.enable`(기본 true) AND `/map_provider_node/semantic` 에 `class_name=="crosswalk"` 폴리곤이 있음. 아니면 무동작 |
 | 상태기 | NONE →(정지선 ≤ 6 m) APPROACH(≤0.5 m/s) →(≤0.3 m·지나침) STOPPED(정지) →(물리 정지 |v|<0.05 후 ≥2 s, 출발 가능 1.5 s 연속; 속도 미상이면 명령 시점부터) CROSSING(≤1.0 m/s) →(폴리곤 밖 1 m) NONE. 30 s 넘게 막히면 정지 유지 + assist(15 s 반복), CREEP 없음 |
-| 차 확인 | `crosswalk.vehicle.source`: `perception`(기본, `/tracked_objects_3d`) / `cloud`(자체 라이다 추적) / `union`(합침), 뒤 둘은 비교용. 결과가 없거나 1.0 s 넘게 오래되면 출발하지 않고 assist. 건너는 중 끊기면 차 없음으로 보고 계속 건넌다 |
+| 차 확인 | `crosswalk.vehicle.source`: `union`(기본, 인지 모듈 `/tracked_objects_3d` + 자체 라이다 추적 `/velodyne_points`) / `perception`(인지 모듈만) / `cloud`(점군만). 둘 중 하나라도 없거나 1.0 s 넘게 오래되면 출발하지 않고 assist. 건너는 중 끊기면 남은 쪽만 보고 계속 건넌다. 잠깐 보였다 사라진 차는 `sight_hold_s` 3 s 동안 출발 보류 |
 | 출발 보류 | 라이다가 끊기거나 위치를 믿기 어려우면 정지선에서 출발하지 않는다 |
 | 정지 방법 | `/pause_command` 0.6 s 를 0.2 s 마다 재발행(smppi pause 연장). `/emergency_stop` 은 쓰지 않음. 정지 중 정체 에스컬레이션 정지(`crosswalk_hold`) |
 | 점유(`wait_pedestrians: true` 일 때 출발 조건) | `crosswalk.occupancy_source`: `pointcloud`(기본 원시 `/velodyne_points` + 국소 지면 위 0.3~2.2 m 높이 필터) / `costmap`(`/costmap`, 셀 ≥ 100) / `none`. 폴리곤+0.5 m 안 ≥ 3. 오래된(>1 s) 입력, costmap 커버리지 < `occupancy_min_coverage`(0.9), 점군 최원점 > `cloud_max_range_m`(20) = 미상 → 비어 있지 않음(사유 JSON `occ_unknown`·assist 문구) |
@@ -112,7 +112,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 
 ## 7. 알려진 제약·미구현
 
-1. 횡단보도의 차 확인과 사람 가지는 인지 모듈(`/tracked_objects_3d`)에 달려 있다. 이 토픽이 없으면 정지선에서 출발하지 않고, 사람 가지는 동작하지 않는다. 추적 속도의 정확도는 실차에서 아직 확인하지 않았다.
+1. 횡단보도의 차 확인과 사람 가지는 인지 모듈(`/tracked_objects_3d`)에 달려 있다. 이 토픽이 없으면 정지선에서 출발하지 않고, 사람 가지는 동작하지 않는다. `crosswalk.vehicle.source` 가 `union` 이어도 인지 결과가 없으면 출발하지 않는다. 추적 속도의 정확도는 실차에서 아직 확인하지 않았다.
 2. 장애물·구덩이는 코스트맵을 통해 SMPPI 가 피하고, BT 는 폭이 좁을 때 감속과 막힘 에스컬레이션을 맡는다. 앞사람 추월은 판단만 기록한다.
 3. 미이식: probe far_wall 분류, 후진(node_type 을 읽지 않으므로 후진 구간 없음), traffic_light 정지.
 4. 위험 경유점 재배치(`AvoidHazardWaypoints`)는 2026-12-21 에 제거했다 — 장애물 회피는 코스트맵·SMPPI 몫이다.

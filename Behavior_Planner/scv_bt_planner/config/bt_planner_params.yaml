@@ -144,12 +144,16 @@ bt_planner:
       wait_pedestrians: false            # true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙, 차도 주행 관점)
       vehicle:
         enable: true                     # 정지선: 접근 차량 없음이 clear_hold_s 연속이어야 출발. 건너는 중: 접근 차량이 있으면 정지
-        source: "perception"             # perception = 인지 모듈(위 perception.topic) | cloud = 자체 점군 군집(비교용) | union = 둘 다
+        source: "union"                  # union = 인지 모듈(위 perception.topic) + 자체 점군 군집, 둘 다 신선해야 출발 | perception = 인지 모듈만 | cloud = 점군만
         trk_track_timeout_s: 1.0         # 인지 id 가 이만큼 안 보이면 이력 삭제
         trk_gate_m: 2.5                  # 예측 위치와 이보다 어긋나면 이력을 비운다(id 재사용)
         trk_max_speed: 20.0
         cloud_topic: "/velodyne_points"  # source = cloud | union 일 때만 받는다
-        watch_range_m: 25.0              # 횡단보도 옆 가장자리에서 도로 방향으로 보는 거리(라이다 유효 거리)
+        trk_min_travel_m: 1.5            # 처음 본 곳에서 이만큼 옮겨 가야 움직이는 차(멈춘 물체의 위치 떨림 제외)
+        sight_hold_s: 3.0                # 차도에서 본 차가 정지·멀어짐 확인 없이 사라지면 이 시간 출발 안 함
+        escape_margin_s: 0.3             # 차가 오기 전에 이 여유로 빠져나갈 수 있어야 '이미 차로 안 → 계속 주행'
+        intrude_max_m: 0.5               # 못 빠져나가면, 지금 서서 차로를 이만큼까지만 침범할 때 선다
+        watch_range_m: 35.0              # 횡단보도 옆 가장자리에서 도로 방향으로 보는 거리(라이다 유효 거리)
         edge_margin_m: 0.3               # 차도 띠를 진입·진출 가장자리에서 줄이는 폭(인도 쪽 물체 제외)
         min_speed: 1.5                   # [m/s] 도로 방향 속도가 이 이상이면 차량(보행자 걸음은 제외)
         cluster_cell_m: 0.5

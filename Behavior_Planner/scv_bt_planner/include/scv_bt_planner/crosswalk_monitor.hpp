@@ -166,19 +166,27 @@ public:
     double car_conflict_margin_m = 0.5;   // 차로·경로 띠에 더하는 공간 여유
     double car_time_margin_s = 1.0;       // 두 통과 시간 구간 사이에 두는 시간 여유
     double car_commit_margin_m = 0.2;     // 멈췄을 때 차체 앞끝이 차로에서 이만큼도 못 떨어지면 '이미 차로 안'으로 본다
+    // '이미 차로 안'이어도 차가 오기 전에 다 지나가지 못하고(car_escape_margin_s 여유), 지금 서면 차로를 car_intrude_max_m 까지만
+    // 침범할 때는 선다. 추적 지연으로 늦게 알아챈 차 앞으로 계속 가던 것(12-23 실제 추적기 시험).
+    double car_escape_margin_s = 0.3;
+    double car_intrude_max_m = 0.5;       // 0 이하 = 이 규칙 끔(종전)
     double car_assumed_width_m = 2.0;     // 보이는 폭이 이보다 좁으면(옆면만 보임) 이 폭으로 본다
     double car_assumed_length_m = 4.5;    // 보이는 길이가 이보다 짧으면 진행 반대쪽으로 이 길이까지 늘린다
     double ego_react_s = 0.5;             // 정지 거리 = v·react + v²/(2·decel)
     double ego_decel = 1.0;               // [m/s²]
     // --- 트래커 물체 입력(GEN-1826 이음새, 12-09). 판정 규칙(속도·꾸준함·위험·확정)은 점군 경로와 같은 파라미터를 쓴다 ---
-    // "perception" = 인지 모듈 물체만 판정(노드 기본값, 12-22). 결과가 없거나 오래되면 미상 → 정지선에서 출발하지 않는다.
+    // "perception" = 인지 모듈 물체만 판정. 결과가 없거나 오래되면 미상 → 정지선에서 출발하지 않는다.
     std::string road_source = "cloud";    // "cloud" = 점군 군집만 판정(트래커 차량은 cars_shadow 에 기록만)
-                                          // "union" = 점군 ∪ 트래커. 트래커는 정지만 더한다(출발 판단의 하한은 점군)
+                                          // "union" = 점군 ∪ 트래커(노드 기본값, 12-24). 어느 쪽이든 차를 보면 기다리고, 둘 다 신선해야 출발한다
     double trk_track_timeout_s = 1.0;     // 트래커 id 가 이 시간 안 보이면 이력 삭제(같은 id 간격 p99 0.4~0.5 s 실측)
     // 순간이동(id 재사용·연관 오류) 판정: 예측 위치(직전 + 도로 방향 속도·dt) 대비 잔차 > trk_gate_m 이면 이력을 비운다.
     // 속도가 아직 없으면(첫 샘플들) 허용 이동 = max(trk_gate_m, trk_max_speed·dt).
     double trk_gate_m = 2.5;
     double trk_max_speed = 20.0;          // [m/s]
+    // 인지가 차를 드문드문 볼 때: 차도에서 본 차가 서 있거나 멀어지는 것으로 확인되지 않은 채 사라지면 이 시간 동안 출발하지 않는다.
+    double car_sight_hold_s = 3.0;        // 0 = 끔
+    // 처음 본 곳에서 이만큼 옮겨 가야 움직이는 차로 친다(멈춘 물체의 추적 위치 떨림이 속도로 보이는 것 방지).
+    double trk_min_travel_m = 1.5;
   };
   // 차도 좌표계: o = 경로의 폴리곤 진입점, dir = 그 지점 경로 방향. u = 경로 방향(차도 폭), v = 왼쪽 + (도로 방향).
   struct RoadFrame {
@@ -252,6 +260,7 @@ public:
     std::string road_src = "cloud";       // 판정에 쓴 차량 소스: "perception" | "cloud" | "union"
     std::string trk = "off";              // 트래커 입력: "off" | "ok" | "unknown: <사유>"
     int trk_tracks = 0;                   // 차도 띠 안에서 추적 중인 트래커 id 수
+    bool car_unsure = false;              // 최근 car_sight_hold_s 안에 확인되지 않은 차를 봤다 → 출발 안 함
     int trk_coast = 0;                    // 이번 틱 프레임의 비측정(코스팅) 물체 수 — 띠 판정 전, 판정에 안 씀
     std::vector<Car> cars_shadow;         // road_source=cloud 일 때 트래커가 확정한 차량(판정에 안 씀, 기록용)
   };
@@ -320,6 +329,7 @@ private:
   struct TrkTrack {
     unsigned id = 0;
     int cls = 0;
+    double x0 = 0.0, y0 = 0.0, t0 = 0.0; bool born = false, travelled = false;   // 처음 본 자리(고정 프레임)
     struct Sample { double t, xf, yf; };
     std::deque<Sample> hist;
     double u = 0.0, v = 0.0, l = 0.0, w = 0.0;   // 최근 중심의 차도 좌표·크기
@@ -360,6 +370,8 @@ private:
   bool road_known_ = false;
   std::map<unsigned, TrkTrack> trk_;
   std::vector<Car> trk_cars_;
+  struct Sight { double t; xw::Pt p; unsigned id; bool ok; };   // 차도에서 본 차(고정 프레임). ok = 서 있음·멀어짐 확인
+  std::deque<Sight> sights_;
   double trk_last_t_ = -1.0;
   bool trk_known_ = false;
   uint64_t trk_session_ = 0;

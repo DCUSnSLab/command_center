@@ -660,6 +660,7 @@ struct RoadSim {
   std::string obj_state;                                   // trk 모드의 Input.obj_state ("" = 신선)
   double fix_yaw = 0.0;                                    // 고정 프레임 = map 을 -fix_yaw 돌린 프레임(map = R(fix_yaw)·fixed)
   std::function<Pt(double)> map_shift;                     // map 위치에만 더하는 이동(map→odom 보정 점프 흉내)
+  std::vector<Obj> cloud_objs;                             // trk 모드에서 점군에만 보이는 물체(추적기가 놓친 차)
   std::function<std::vector<xw::TrackedObj>(double)> objs_fn;   // 있으면 objs 대신(id·좌표를 직접)
 
   explicit RoadSim(CrosswalkMonitor::Params p = {}) : m(p) { m.setPolygons({xwPoly()}); }
@@ -698,6 +699,12 @@ struct RoadSim {
         in.road_unknown = "test";
       } else if (step_n % 2 == 0) {
         in.road_pts.clear();
+        for (const auto& o : cloud_objs) {
+          if (const auto c = o.center(t)) {
+            const auto f = footprint(*c, o.len_x, o.len_y);
+            in.road_pts.insert(in.road_pts.end(), f.begin(), f.end());
+          }
+        }
         in.road_t = t;
       }
       if (step_n % 2 == 0 && obj_state.empty()) {
@@ -1971,4 +1978,137 @@ TEST(XwPerception, GreenSignalDepartsWithoutPerception)
     ASSERT_TRUE(s.stop_t && s.cross_t && s.done_t) << st;
     EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.2) << st;
   }
+}
+
+// ---- 실제 추적기 폐루프 시험(12-23)에서 나온 규칙. 끈 설정으로 종전 동작이 재현되는지 함께 본다 -------------------------
+TEST(XwCarPredict, InLaneButCannotEscapeStopsWhenIntrusionIsSmall)
+{
+  // 차로 가까운 끝 x=13. 앞끝이 차로 경계에 막 닿을 무렵 빠른 차를 늦게 알아챈다: 다 지나가려면 8 s 넘게, 차는 약 4 s 뒤 도착.
+  for (const bool rule : {true, false}) {
+    CrosswalkMonitor::Params p;
+    p.cross_speed = 0.5;
+    if (!rule) p.car_intrude_max_m = 0.0;
+    RoadSim s(p);
+    s.addCarWhenAt(11.6, 14.0, 24.0, 5.0);
+    bool saw_go = false;
+    while (s.t < 120.0 && s.x < 29.0) {
+      s.step();
+      for (const auto& c : s.m.output().cars) saw_go = saw_go || c.act == "go";
+    }
+    EXPECT_EQ(s.yield_t.has_value(), rule);
+    EXPECT_EQ(saw_go, !rule) << "종전: 이미 차로 안 → 차 앞으로 계속 주행";
+    if (rule) EXPECT_LE(s.yield_x1 + 0.8, 13.0 + 0.5) << "침범은 car_intrude_max_m 이하";
+    EXPECT_GE(s.x, 29.0) << "차가 지나가면 다시 간다";
+  }
+}
+
+TEST(XwCarPredict, DeepInLaneKeepsDrivingEvenIfCannotEscape)
+{
+  CrosswalkMonitor::Params p;
+  p.cross_speed = 0.5;
+  RoadSim s(p);
+  s.addCarWhenAt(13.0, 14.0, 20.0, 5.0);   // 앞끝이 이미 차로 한가운데 — 서면 차로를 막는다
+  s.runUntil(120.0);
+  EXPECT_FALSE(s.yield_t.has_value());
+  EXPECT_GE(s.x, 29.0);
+}
+
+TEST(XwPerception, CarSeenBrieflyThenLostHoldsDeparture)
+{
+  // 정지선에 선 직후 다가오는 차가 두 프레임만 보이고 사라진다(확정 전). 3 s 동안 출발하지 않는다.
+  for (const double hold : {3.0, 0.0}) {
+    CrosswalkMonitor::Params p = perceptionParams();
+    p.car_sight_hold_s = hold;
+    RoadSim s(p);
+    s.trk = true; s.road_known = false;
+    while (!s.stop_t && s.t < 60.0) s.step();
+    ASSERT_TRUE(s.stop_t.has_value());
+    const double t0 = s.t + 0.5;
+    s.objs.push_back({[t0](double t) { return t >= t0 && t < t0 + 0.2 ? std::optional<Pt>(Pt{14, -20.0 + 5.0 * (t - t0)}) : std::nullopt; }});
+    s.runUntil(t0 + 30.0);
+    ASSERT_TRUE(s.cross_t.has_value());
+    if (hold > 0.0) {
+      EXPECT_GE(*s.cross_t - t0, 3.0 + 1.5 - 0.1);
+      EXPECT_LE(*s.cross_t - t0, 3.0 + 1.5 + 0.5) << "무한정 막지 않는다";
+    } else {
+      EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.2) << "종전: 사라진 차를 '없음'으로 봄";
+    }
+  }
+}
+
+TEST(XwPerception, ParkedCarThatFlickersDoesNotHoldDeparture)
+{
+  // 접근할 때부터 서 있던 차가 1 s 마다 0.5 s 씩 사라진다 — 서 있음이 확인된 차라 출발을 막지 않는다
+  RoadSim s(perceptionParams());
+  s.trk = true; s.road_known = false;
+  s.objs.push_back({[](double t) { return std::fmod(t, 1.0) < 0.5 ? std::optional<Pt>(Pt{14, -9.0}) : std::nullopt; }});
+  s.runUntil(80.0);
+  ASSERT_TRUE(s.stop_t && s.cross_t && s.done_t);
+  EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.3);
+}
+
+TEST(XwTrk, PositionWobbleIsNotAMovingCar)
+{
+  // 멈춘 물체의 추적 위치가 2 m/s 로 0.6 s 갔다가 되돌아온다(왕복 1.2 m). 처음 자리에서 1.5 m 를 못 벗어나므로 차가 아니다.
+  for (const double travel : {1.5, 0.0}) {
+    CrosswalkMonitor::Params p = RoadSim::unionParams();
+    p.trk_min_travel_m = travel;
+    TrkDirect d(p);
+    bool car = false;
+    for (int k = 0; k <= 100; ++k) {
+      const double t = 0.1 * k;
+      const int q = k % 12;
+      const double y = -9.0 + 0.2 * (q <= 6 ? q : 12 - q);
+      car = car || !d.tick(t, {TrkDirect::frame(t, {TrkDirect::obj(0, Pt{14, y})})}).cars.empty();
+    }
+    EXPECT_EQ(car, travel == 0.0);
+  }
+}
+
+TEST(XwUnion, CloudSeesCarTheTrackerMissed)
+{
+  // 추적기는 계속 '물체 없음'을 내고 점군에만 다가오는 차가 있다 → 정지선에서 기다린다. perception 만 쓰면 바로 출발한다.
+  for (const bool uni : {true, false}) {
+    RoadSim s(uni ? RoadSim::unionParams() : perceptionParams());
+    s.trk = true;
+    s.cloud_objs.push_back({[](double t) { return t >= 15.0 ? std::optional<Pt>(Pt{14, -24.0 + 2.0 * (t - 15.0)}) : std::nullopt; }});
+    s.runUntil(120.0);
+    ASSERT_TRUE(s.stop_t && s.cross_t && s.done_t);
+    if (uni) EXPECT_GE(*s.cross_t, 15.0 + (24.0 + 3.5 + 1.0 + 2.2) / 2.0);
+    else EXPECT_NEAR(*s.cross_t - *s.stop_t, 2.0, 0.2);
+  }
+}
+
+TEST(XwUnion, EitherInputLostHoldsAtLine)
+{
+  for (const char* st : {"off", "never", "stale 1.2s"}) {   // 인지 결과 끊김, 점군은 '앎·비어 있음'
+    RoadSim s(RoadSim::unionParams());
+    s.trk = true; s.obj_state = st;
+    s.runUntil(60.0);
+    EXPECT_FALSE(s.cross_t.has_value()) << st;
+    EXPECT_GT(s.assists, 0) << st;
+    EXPECT_EQ(s.m.output().road.rfind("perception unknown", 0), 0u) << s.m.output().road;
+  }
+  RoadSim c(RoadSim::unionParams());                        // 점군 끊김, 인지는 신선
+  c.trk = true; c.road_known = false;
+  c.runUntil(60.0);
+  EXPECT_FALSE(c.cross_t.has_value());
+  EXPECT_GT(c.assists, 0);
+}
+
+TEST(XwUnion, PerceptionLostWhileCrossingKeepsGoingAndGreenDeparts)
+{
+  RoadSim s(RoadSim::unionParams());
+  s.trk = true;
+  while (!s.cross_t && s.t < 60.0) s.step();
+  s.obj_state = "stale 1.2s";
+  s.runUntil(80.0);
+  EXPECT_TRUE(s.done_t.has_value());
+  EXPECT_FALSE(s.yield_t.has_value());
+  RoadSim g(RoadSim::unionParams());
+  g.trk = true; g.obj_state = "stale 1.2s";
+  g.signal = [](double) { return 3; };
+  g.runUntil(80.0);
+  ASSERT_TRUE(g.stop_t && g.cross_t && g.done_t);
+  EXPECT_NEAR(*g.cross_t - *g.stop_t, 2.0, 0.2) << "초록불은 종전대로 출발";
 }
