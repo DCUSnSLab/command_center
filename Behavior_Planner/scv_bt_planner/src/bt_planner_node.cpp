@@ -219,6 +219,9 @@ private:
     declare_parameter("person.stop_gap_m", p.stop_gap_m);
     declare_parameter("person.resume_gap_m", p.resume_gap_m);
     declare_parameter("person.stand_wait_s", p.stand_wait_s);
+    declare_parameter("person.unsure_stop_s", p.unsure_stop_s);
+    declare_parameter("person.pass_clear_m", p.pass_clear_m);
+    declare_parameter("person.lost_hold_s", p.lost_hold_s);
     declare_parameter("person.follow_range_m", p.follow_range_m);
     declare_parameter("person.follow_gap_m", p.follow_gap_m);
     declare_parameter("person.follow_gain", p.follow_gain);
@@ -256,6 +259,9 @@ private:
     p.resume_gap_m = d("person.resume_gap_m");
     p.stand_wait_s = d("person.stand_wait_s");
     person_mask_ = d("env.person_mask_m");
+    p.unsure_stop_s = d("person.unsure_stop_s");
+    p.pass_clear_m = d("person.pass_clear_m");
+    p.lost_hold_s = d("person.lost_hold_s");
     p.follow_range_m = d("person.follow_range_m");
     p.follow_gap_m = d("person.follow_gap_m");
     p.follow_gain = d("person.follow_gain");
@@ -749,6 +755,7 @@ private:
     j["oncoming"] = p.oncoming ? person(*p.oncoming) : nlohmann::json();
     j["ahead"] = p.ahead ? person(*p.ahead) : nlohmann::json();
     j["person_stop"] = p.stop;
+    j["person_lost"] = p.lost;
     j["overtake"] = p.ahead ? nlohmann::json{{"ok", p.overtake_ok}, {"why", p.overtake_why}} : nlohmann::json();
     j["speed_cap"] = ctx_.speed_cap ? nlohmann::json(r2(*ctx_.speed_cap)) : nlohmann::json();
     std_msgs::msg::String m; m.data = j.dump();

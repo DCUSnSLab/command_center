@@ -133,12 +133,20 @@ const EnvironmentMonitor::Output& EnvironmentMonitor::update(double now, const I
 
 // ---------------- 사람 ----------------
 
+void PersonMonitor::remember(const Track& tr)
+{
+  // 확인된 마주 오던 사람만. coming_t 는 now, 이력은 프레임 시각이라 '마지막 표본 때도 다가오고 있었나'는 coming 으로 본다
+  if (p_.lost_hold_s > 0.0 && tr.coming) lost_.push_back({tr.c, tr.vm, tr.hist.back().t});
+}
+
 void PersonMonitor::reset()
 {
   tracks_.clear();
+  lost_.clear();
   last_t_ = -1.0;
   stop_latched_ = false;
   follow_v_.reset();
+  unsure_since_.reset();
   vehicle_near_ = false;
 }
 
@@ -157,7 +165,7 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
 
   for (const auto& f : in.frames) {
     if (!(f.t >= 0.0) || !std::isfinite(f.fix_yaw) || f.t == last_t_) continue;
-    if (f.t < last_t_) tracks_.clear();   // 시각 역행(재생 반복·인지 재기동)
+    if (f.t < last_t_) { tracks_.clear(); lost_.clear(); }   // 시각 역행(재생 반복·인지 재기동)
     last_t_ = f.t;
     std::set<unsigned> seen;
     vehicle_near_ = false;
@@ -170,7 +178,15 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       auto it = tracks_.find(o.id);
       if (it != tracks_.end() &&
           std::hypot(o.cf.x - it->second.hist.back().x, o.cf.y - it->second.hist.back().y) > p_.teleport_m) {
+        remember(it->second);
         tracks_.erase(it);
+      } else if (it != tracks_.end() && it->second.coming && p_.lost_hold_s > 0.0) {
+        const auto& h = it->second.hist.back();
+        const double dt = f.t - h.t;
+        if (std::hypot(o.cf.x - h.x - it->second.vf.x * dt, o.cf.y - h.y - it->second.vf.y * dt) > p_.lost_jump_m) {
+          remember(it->second);
+          tracks_.erase(it);
+        }
       }
       Track& tr = tracks_[o.id];
       tr.hist.push_back({f.t, o.cf.x, o.cf.y});
@@ -180,8 +196,10 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       tr.c = o.c;
     }
     for (auto it = tracks_.begin(); it != tracks_.end();) {
-      if (f.t - it->second.hist.back().t > p_.track_timeout_s) it = tracks_.erase(it);
-      else ++it;
+      if (f.t - it->second.hist.back().t > p_.track_timeout_s) {
+        remember(it->second);
+        it = tracks_.erase(it);
+      } else ++it;
     }
   }
   if (last_t_ < 0.0) { out_.state = "unknown: no data"; return out_; }
@@ -191,6 +209,7 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
   if (!ego) { out_.state = "unknown: no path"; return out_; }
 
   double near_coming_t = -1e9;
+  bool unsure = false, passing = false;
   for (auto& [id, tr] : tracks_) {
     out_.around.push_back(tr.c);
     const auto f = project(tr.c, in.path);
@@ -212,10 +231,16 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       }
       vx /= den; vy /= den;
       const double c = std::cos(tr.fix_yaw), s = std::sin(tr.fix_yaw);   // 고정 프레임 → map
-      q.v_along = (c * vx - s * vy) * f->dir.x + (s * vx + c * vy) * f->dir.y;
+      tr.vf = {vx, vy};
+      tr.vm = {c * vx - s * vy, s * vx + c * vy};
+      q.v_along = tr.vm.x * f->dir.x + tr.vm.y * f->dir.y;
       q.vel_ok = true;
     }
-    const bool in_way = std::fabs(q.lateral) <= p_.corridor_half_m + (tr.in_way ? p_.corridor_hyst_m : 0.0) && f->s > ego->s && q.gap <= p_.range_m;
+    const bool in_band = std::fabs(q.lateral) <= p_.corridor_half_m + (tr.in_way ? p_.corridor_hyst_m : 0.0);
+    const bool in_way = in_band && f->s > ego->s && q.gap <= p_.range_m;
+    // 서 있는 차 옆을 지나는 중: 뒤끝을 벗어날 때까지는 움직이지 않는다
+    if (std::fabs(q.lateral) <= p_.corridor_half_m + p_.corridor_hyst_m && f->s <= ego->s && f->s > ego->s - p_.pass_clear_m &&
+        now - tr.coming_t < p_.stand_wait_s) passing = true;
     tr.in_way = in_way;
     const bool coming = in_way && q.vel_ok && q.v_along <= -p_.walk_speed;
     const bool front = in_way && q.vel_ok && !coming;
@@ -226,6 +251,9 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
     };
     const bool is_coming = hold(tr.oncoming_since, coming);
     if (is_coming) tr.coming_t = now;
+    tr.coming = is_coming;
+    // 정지 거리 안에서 막 잡혔거나(놓쳤다가 다시, 번호 바뀜) 다가오는 것 같지만 아직 확인 중
+    if (in_way && q.gap < p_.stop_gap_m && (!q.vel_ok || (coming && !is_coming))) unsure = true;
     // 방금까지 다가오던 사람이 멈추면 확인 시간을 기다리지 않고 바로 앞사람으로 잇는다 — 그 사이 상한이 풀리지 않게
     const bool recent = now - tr.coming_t < p_.stand_wait_s;
     const bool is_front = hold(tr.ahead_since, front) || (front && recent);
@@ -236,6 +264,23 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
     if (is_front && (!out_.ahead || q.gap < out_.ahead->gap)) out_.ahead = q;
   }
 
+  // 지나가기 전에 사라진 사람: 추적기는 '못 봄'과 '없음'을 구분해 주지 않고, 두 사람이 엇갈리면 번호를 옮겨 붙인다
+  bool lost_close = false;
+  for (auto it = lost_.begin(); it != lost_.end();) {
+    const double dt = last_t_ - it->t;
+    const xw::Pt c{it->c.x + it->v.x * dt, it->c.y + it->v.y * dt};
+    const auto f = project(c, in.path);
+    const bool found = std::any_of(tracks_.begin(), tracks_.end(), [&](const auto& kv) {
+      const double age = last_t_ - kv.second.hist.back().t;
+      return kv.second.coming && age < 0.15 && std::hypot(kv.second.c.x - c.x, kv.second.c.y - c.y) <= p_.lost_jump_m; });   // 다시 확인됐다(마주 오는 사람일 때만 — 옆의 앞사람을 그 사람으로 착각하지 않게)
+    if (!f || dt > p_.lost_hold_s || found || f->s <= ego->s - p_.pass_clear_m ||
+        std::fabs(f->lateral) > p_.corridor_half_m + p_.corridor_hyst_m) { it = lost_.erase(it); continue; }
+    ++out_.lost;
+    const double gap = f->s - ego->s - p_.front_m;
+    if (gap <= p_.oncoming_range_m) out_.oncoming_cap = p_.oncoming_speed;
+    if (gap < p_.stop_gap_m) lost_close = true;
+    ++it;
+  }
   if (out_.oncoming) {
     out_.oncoming_cap = p_.oncoming_speed;
     if (out_.oncoming->gap < (stop_latched_ ? p_.resume_gap_m : p_.stop_gap_m)) { stop_latched_ = true; stop_t_ = now; }
@@ -245,9 +290,14 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
   if (near_coming_t > -1e8) { stop_latched_ = true; stop_t_ = std::max(stop_t_, near_coming_t); }
   if (stop_latched_) {
     stop_latched_ = now - stop_t_ < p_.stand_wait_s &&
-                    std::any_of(out_.persons.begin(), out_.persons.end(), [&](const Person& q) { return q.gap < p_.resume_gap_m; });
+                    (passing || std::any_of(out_.persons.begin(), out_.persons.end(), [&](const Person& q) { return q.gap < p_.resume_gap_m; }));
   }
-  out_.stop = stop_latched_;
+  // 추적이 계속 끊겨도 영영 묶이지 않게: 1 s 안에 다시 모르게 되면 같은 정지로 이어 세고, unsure_stop_s 가 지나면 풀어 준다
+  if (unsure) {
+    if (!unsure_since_ || now - unsure_t_ > 1.0) unsure_since_ = now;
+    unsure_t_ = now;
+  }
+  out_.stop = stop_latched_ || lost_close || (unsure && now - *unsure_since_ < p_.unsure_stop_s);
 
   if (!out_.ahead || out_.ahead->gap > p_.follow_range_m) follow_v_.reset();
   if (out_.ahead) {

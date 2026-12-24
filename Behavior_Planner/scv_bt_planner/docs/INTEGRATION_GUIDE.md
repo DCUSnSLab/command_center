@@ -48,7 +48,7 @@ cd ~/SCV && colcon build --packages-select scv_bt_planner command_center_launch
 - 트리: `behavior_trees/scv_behavior.xml`. **모든 노드가 즉시 SUCCESS/FAILURE** 를 돌려주는 결정 트리이고 20 Hz 마다 루트부터 다시 평가합니다. RUNNING 을 쓰지 않으므로 상태(에스컬레이션 타이머·pause 발동·발행 이력)는 `Context`(`bt_nodes.hpp`)에 둡니다.
 - 순서: SafetyGuards(비상정지→Stop) → SelfDiagnosis(차량 하드웨어 이상→Hold) → MissionReady → BehaviorSelector(BlockedEscalation[SelectBehavior]) → RefreshWaypoints.
 - SelectBehavior(Fallback, 위에서부터 처음 맞는 하나): Crosswalk → EnvironmentUnsafe → PersonOncoming → OvertakePerson(판단 기록만, 항상 FAILURE) → PersonFollow → FollowPath. 조건·동작 표는 README "행동 선택" 절.
-- EnvironmentUnsafe·PersonOncoming·PersonFollow 는 공통 노드 `SafetyLimit` 이 환경·사람 제한을 함께 적용한다(가장 낮은 상한, 사람 앞 정지 포함). 가지 순서를 바꿔도 사람 앞 정지는 유지된다.
+- EnvironmentUnsafe·PersonOncoming·PersonFollow 는 공통 노드 `SafetyLimit` 이 환경·사람 제한을 함께 적용한다(가장 낮은 상한, 사람 앞 정지 포함). 가지 순서를 바꿔도 사람 앞 정지는 유지된다. 마주 오던 사람이 갑자기 사라지면 `person.lost_hold_s` 3 s 동안 위치를 예상해 감속·정지한다(`/bt/situation` 의 `person_lost`).
 - graph 지도에서는 노드 위치·연결만 읽는다. 노드 유형(node_type)과 구역(zone)은 쓰지 않는다. 런치 인자 `map_file_path` 는 호환용으로 받기만 한다.
 - 사람·차량 탐지는 인지 모듈(`/tracked_objects_3d`)이 맡고, 횡단보도의 차 확인만 라이다 점군을 함께 본다. 나머지 상황은 이 노드가 직접 판단한다(`situation.{hpp,cpp}`, ROS 무의존).
 - 횡단보도(4-1절): semantic crosswalk 폴리곤이 있을 때만 `CrosswalkStop` 이 동작한다. 폴리곤이 없는 지도에서는 횡단보도 동작이 없다.

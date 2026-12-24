@@ -94,6 +94,10 @@ public:
     double stop_gap_m = 1.5;              // 앞끝에서 이보다 가까우면 정지
     double resume_gap_m = 2.2;
     double stand_wait_s = 3.0;            // 바로 앞까지 온 사람이 멈춰 서면 이만큼 더 서 있다가 최저 속도로 비켜 간다
+    double unsure_stop_s = 2.0;           // 정지 거리 안에서 막 잡혀 다가오는지 아직 모르는 사람: 알 때까지, 길어야 이만큼 선다. 0 = 끔
+    double pass_clear_m = 1.0;            // 마주 오던 사람이 차량 중심 뒤로 이만큼 지나갈 때까지 정지 유지(뒤끝 0.49 m + 몸 반폭 + 여유). 0 = 끔
+    double lost_hold_s = 3.0;             // 마주 오던 사람이 지나가기 전에 사라지면 이만큼 마지막 속도로 위치를 예상한다. 0 = 끔
+    double lost_jump_m = 0.8;             // 다가오던 id 가 예상 위치에서 한 번에 이보다 벗어나면 다른 사람에게 옮겨 붙은 것으로 본다
     double follow_range_m = 6.0;
     double follow_gap_m = 2.0;
     double follow_gain = 0.5;
@@ -127,6 +131,7 @@ public:
     std::vector<xw::Pt> around;           // 추적 중인 모든 사람의 map 위치 — 지나갈 폭을 잴 때 사람은 뺀다
     std::optional<Person> oncoming, ahead;
     bool stop = false;                    // 마주 오는 사람이 아주 가까움(또는 그 사람이 방금 멈춰 섰거나 인지 결과가 막 끊김)
+    int lost = 0;                         // 사라졌지만 아직 앞(또는 옆)에 있을 것으로 보는 사람 수
     std::optional<double> oncoming_cap, follow_cap;
     bool overtake_ok = false;             // 기록용 판단
     std::string overtake_why;             // ahead 가 있을 때만
@@ -145,17 +150,24 @@ private:
     int cls = 0;
     xw::Pt c;                             // map
     bool in_way = false;
+    bool coming = false;                  // 마지막 갱신 때 확인된 마주 오는 사람
+    xw::Pt vf, vm;                        // 마지막 속도(고정 프레임, map)
     double coming_t = -1e9;               // 마지막으로 다가오던 시각(now)
     std::optional<double> oncoming_since, ahead_since;   // 프레임 시각
   };
+  struct Lost { xw::Pt c, v; double t = 0.0; };   // 사라진 마주 오던 사람: map 위치·속도, 마지막 프레임 시각
+  void remember(const Track& tr);
   Params p_;
   Output out_;
+  std::vector<Lost> lost_;
   std::map<unsigned, Track> tracks_;
   double last_t_ = -1.0;
   bool stop_latched_ = false;
   std::optional<double> follow_v_;        // 따라가는 중이면 부드럽게 한 상한
   double follow_t_ = 0.0;
   double stop_t_ = 0.0;                   // 가까이서 다가오는 사람이 마지막으로 있던 시각(now)
+  std::optional<double> unsure_since_;    // 모르는 채로 서 있기 시작한 시각(now)
+  double unsure_t_ = 0.0;                 // 마지막으로 모르던 시각(now)
   bool vehicle_near_ = false;             // 마지막 프레임에 가까운 차가 있었나
 };
 

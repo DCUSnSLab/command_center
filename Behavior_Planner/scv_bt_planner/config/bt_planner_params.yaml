@@ -100,6 +100,9 @@ bt_planner:
       stop_gap_m: 1.5                    # 앞끝에서 이보다 가까이 마주 오면 정지
       resume_gap_m: 2.2
       stand_wait_s: 3.0                  # 바로 앞에서 멈춰 선 사람: 이만큼 더 서 있다가 최저 속도로 비켜 간다
+      unsure_stop_s: 2.0                 # 정지 거리 안에서 막 잡힌 사람: 다가오는지 알 때까지(길어야 이만큼) 선다
+      pass_clear_m: 1.0                  # 마주 오던 사람이 차량 중심 뒤로 이만큼 지나간 뒤 출발
+      lost_hold_s: 3.0                   # 마주 오던 사람이 지나가기 전에 사라지면 이만큼 위치를 예상해 감속·정지
       follow_range_m: 6.0
       follow_gap_m: 2.0
       follow_gain: 0.5

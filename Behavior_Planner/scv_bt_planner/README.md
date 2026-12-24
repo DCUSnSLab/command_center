@@ -50,6 +50,10 @@ SCV 행동 플래너의 BehaviorTree.CPP(v4) 신축본. `simple_behavior_planner
 
 - 2·3·5 는 공통 노드 `SafetyLimit` 으로 환경·사람 제한을 **함께** 적용한다. 속도는 가장 낮은 상한을 따르고, 환경 가지가 먼저 뽑혀도
   사람 앞 정지는 빠지지 않는다. 횡단보도 가지에서도 차도에 들어서기 전(접근·출발 직후)까지는 건다.
+- **사람을 놓쳤을 때**: 추적기는 "못 봄"과 "없음"을 구분해 주지 않고, 두 사람이 엇갈리면 번호를 앞사람에게 옮겨 붙이기도 한다. 그래서
+  마주 오던 사람이 지나가기 전에 사라지면 마지막 속도로 `lost_hold_s`(3.0) 동안 위치를 예상해 감속·정지하고, 간격 1.5 m 안에서 막 잡힌 사람은
+  다가오는지 알 때까지 먼저 선다(최대 `unsure_stop_s` 2.0). 옆을 지나는 사람은 차량 중심 뒤로 `pass_clear_m`(1.0) 벗어난 뒤에 출발한다.
+  번호가 천천히 옮겨 붙거나 가까이서야 처음 검출되면 막지 못한다. 장애물 회피는 지역 경로계획(SMPPI)이 맡는다.
 - 사람·차량은 인지 모듈의 `/tracked_objects_3d`(`tracking_msgs/DetectedObjectArray`)에서 받는다. 횡단보도의 차 확인만 라이다 점군을 함께 본다. 나머지는 이 노드가 직접 판단한다.
 - `/behavior/localization_hint` 는 GPS 가 약하면 `pcd_hold`, 아니면 `gps`.
 - 판단 근거는 `/bt/situation`(std_msgs/String JSON)에 남는다. 기준값은 `config/bt_planner_params.yaml` 의 `perception.*`·`env.*`·`person.*`.

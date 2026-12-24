@@ -87,7 +87,7 @@ TEST(Person, OncomingSlowsStopsAndReleases)
     const auto& o = s.step({ped(1, x, 0.4)});
     if (o.oncoming && !stopped && o.stop) { stopped = true; stop_gap = o.oncoming->gap; }
     if (o.oncoming) { EXPECT_DOUBLE_EQ(*o.oncoming_cap, 0.5); }
-    if (x < 0.0) { EXPECT_FALSE(o.oncoming); EXPECT_FALSE(o.stop) << "지나갔으면 풀린다"; }
+    if (x < 0.0) { EXPECT_FALSE(o.oncoming); EXPECT_EQ(o.stop, x > -0.95) << "뒤끝까지 지나가면 풀린다 x=" << x; }
   }
   EXPECT_TRUE(stopped);
   EXPECT_NEAR(stop_gap, 1.45, 0.1);
@@ -144,6 +144,85 @@ TEST(Person, StopHoldsAcrossSecondPersonIdSwitchAndDropout)
   c.in.frames.clear(); c.in.state = "stale 1.1s";
   EXPECT_TRUE(c.m.update(c.t + 1.0, c.in).stop);
   EXPECT_FALSE(c.m.update(c.t + 4.0, c.in).stop);
+}
+
+TEST(Person, ReacquiredCloseStopsBeforeSpeedIsKnown)
+{
+  // 놓쳤던 사람이 앞끝 1.2 m 에서 새 번호로 다시 잡힌다: 속도를 알기 전 첫 프레임부터 서고, 확인된 뒤에도 끊김 없이 선다
+  for (const double on : {2.0, 0.0}) {
+    Sim s;
+    auto p = s.m.params(); p.unsure_stop_s = on; s.m.setParams(p);
+    for (int k = 0; k < 10; ++k) s.step({});
+    for (int k = 0; k < 12; ++k) {
+      const bool stop = s.step({ped(7, 1.8 - 0.1 * k, 0.6)}).stop;
+      if (on > 0.0) EXPECT_TRUE(stop) << k;
+      else if (k < 6) EXPECT_FALSE(stop) << "종전: 확인하는 동안 계속 간다 " << k;
+    }
+  }
+}
+
+TEST(Person, OncomingPersonLostBeforePassingIsPredicted)
+{
+  // 앞사람(1번)과 엇갈리는 순간 마주 오던 2번이 (a) 사라지거나 (b) 번호가 앞사람 쪽으로 옮겨 붙는다. 예상 위치가 가까워지면 선다.
+  for (const bool swap : {false, true}) {
+    for (const double hold : {3.0, 0.0}) {
+      Sim s;
+      auto p = s.m.params(); p.lost_hold_s = hold; s.m.setParams(p);
+      for (int k = 0; k < 30; ++k) s.step({ped(1, 4.5, -0.4), ped(2, 6.0 - 0.1 * k, 0.6)});   // 마지막 3.1 m
+      EXPECT_FALSE(s.m.output().stop);
+      bool stop = false, end = true;
+      for (int k = 0; k < 45; ++k) {
+        std::vector<xw::TrackedObj> o{ped(1, 4.5, -0.4)};
+        if (swap) o.push_back(ped(2, 4.5, -0.3));
+        end = s.step(o).stop;
+        stop = stop || end;
+      }
+      EXPECT_EQ(stop, hold > 0.0) << "swap=" << swap;
+      EXPECT_FALSE(end) << "3 s 뒤에는 풀린다";
+    }
+  }
+}
+
+TEST(Person, LostPersonIsDroppedWhenSeenAgainOrLeavingSideways)
+{
+  Sim s;   // 새 번호로 다시 마주 오는 것이 확인되면 예상은 버리고 실제 사람을 따른다
+  for (int k = 0; k < 20; ++k) s.step({ped(1, 6.0 - 0.1 * k, 0.0)});
+  for (int k = 0; k < 8; ++k) s.step({});
+  EXPECT_EQ(s.m.output().lost, 1);
+  for (int k = 0; k < 10; ++k) s.step({ped(5, 3.2 - 0.1 * k, 0.0)});
+  EXPECT_EQ(s.m.output().lost, 0);
+  EXPECT_TRUE(s.m.output().oncoming.has_value());
+  Sim a;   // 예상 위치 바로 옆(0.5 m)에 원래 있던 앞사람이 있어도 다시 찾은 것으로 치지 않는다
+  for (int k = 0; k < 30; ++k) a.step({ped(1, 2.9, -0.2), ped(2, 6.0 - 0.1 * k, 0.3)});
+  bool stop = false;
+  for (int k = 0; k < 15; ++k) stop = a.step({ped(1, 2.9, -0.2)}).stop || stop;
+  EXPECT_TRUE(stop);
+  Sim q;   // 옆으로 빠져나가던 사람이 사라지면 서지 않는다
+  for (int k = 0; k < 20; ++k) q.step({ped(1, 5.0 - 0.06 * k, 0.05 * k)});
+  for (int k = 0; k < 30; ++k) EXPECT_FALSE(q.step({}).stop) << k;
+}
+
+TEST(Person, StandingPersonFoundCloseOnlyPausesBriefly)
+{
+  Sim s;   // 원래 서 있던 사람이 가까이서 처음 잡힘: 속도를 알면 바로 풀린다
+  int n = 0;
+  for (int k = 0; k < 30; ++k) n += s.step({ped(1, 1.6, 0.0)}).stop;
+  EXPECT_GE(n, 1); EXPECT_LE(n, 5);
+  Sim f;   // 번호가 0.2 s 마다 바뀌어 영영 모르는 경우: 2 s 뒤에는 풀린다
+  for (int k = 0; k < 40; ++k) {
+    const bool stop = f.step({ped(100 + k / 2, 1.6, 0.0)}).stop;
+    if (k < 18) EXPECT_TRUE(stop) << k;
+    if (k > 21) EXPECT_FALSE(stop) << k;
+  }
+}
+
+TEST(Person, PersonWhoStopsBesideDoesNotHoldForever)
+{
+  Sim s;
+  for (int k = 0; k < 65; ++k) s.step({ped(1, std::max(-0.5, 5.0 - 0.1 * k), 0.8)});
+  EXPECT_TRUE(s.m.output().stop);
+  for (int k = 0; k < 30; ++k) s.step({ped(1, -0.5, 0.8)});
+  EXPECT_FALSE(s.m.output().stop);
 }
 
 TEST(Person, FollowMatchesSpeedAndIgnoresOutsiders)
