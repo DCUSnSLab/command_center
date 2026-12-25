@@ -5,7 +5,7 @@ bt_planner:
     tick_hz: 20.0
     tree_file: ""                        # 런치가 채움
     profiles_file: ""                    # 런치가 채움
-    map_file_path: ""                    # graph.json (Zone). 비우면 전 노드 sidewalk
+    map_file_path: ""                    # 쓰지 않는다(런치 호환용). 지도 구역은 읽지 않는다
 
     # --- 토픽 (simple_behavior_planner 와 동일 기본값) ---
     current_position_topic: "/odometry/global"
@@ -16,7 +16,6 @@ bt_planner:
     target_waypoints_topic: "/target_waypoints"
     mppi_params_topic: "/mppi_update_params"   # smppi 가 구독하는 토픽 (simple BP 와 동일)
     emergency_stop_topic: "/emergency_stop"
-    stop_flag_topic: "/stop_flag"
     pause_command_topic: "/pause_command"
     behavior_status_topic: "/behavior_status"
     assist_request_topic: "/blocked_assist_request"
@@ -26,7 +25,6 @@ bt_planner:
     localization_hint_topic: "/behavior/localization_hint"
 
     waypoint_mode: "multiple"            # single | multiple | external
-    pause_trigger_distance: 0.8
     goal_distance_via: 1.6
     goal_distance_final: 0.4
 
@@ -54,9 +52,175 @@ bt_planner:
       max_dist_m: 2.0
 
     # --- BT 전용 ---
-    turn:
-      min_deg: 35.0
-      window_m: 6.0
-    reverse:
-      allow_behind_goal: false           # true 면 후방 목표+양방향 링크에서도 후진 허용 (초기 OFF)
+    # 차량 자가 진단: /hunter_status 로 차체 하드웨어 이상을 보고, 이상이면 정지 유지(pause 갱신)
+    self_diag:
+      enable: true
+      require_status: false              # true 면 /hunter_status 를 한 번도 못 받은 것도 이상(시뮬레이터에서는 false)
+      timeout_s: 1.0                     # 받다가 이 시간 넘게 끊기면 이상
+      fault_mask: 1017                   # 0x03F9 error_code 비트: 배터리 고장·모터 통신·조향 엔코더·모터 드라이버·상위 통신
+      driver_fault_mask: 62              # 0x3E driver_state 비트: 과열·과부하·센서 고장·드라이버 고장
+      min_battery_v: 0.0                 # 이보다 낮으면 이상. 0 = 검사 안 함(차량 실측 후 정할 것)
+
+    # --- 상황 판단 (BehaviorSelector 조건) ---
+    # 인지 모듈 물체(tracking_msgs/DetectedObjectArray): 횡단보도의 차량 확인과 사람 판단이 함께 쓴다
+    perception:
+      topic: "/tracked_objects_3d"
+      fixed_frame: "odom"                # 속도 이력 프레임(map 은 위치 보정으로 튄다)
+      timeout_s: 1.0                     # stamp 가 이보다 오래되면 미상 → 횡단보도 출발 안 함, 사람 가지 동작 안 함
+      future_tol_s: 0.2
+    env:
+      enable: true
+      require_sensor: false              # true 면 점군을 한 번도 못 받은 것도 끊김
+      sensor_topic: "/velodyne_points"
+      sensor_timeout_s: 1.0              # 끊김 → 정지
+      gps_topic: "/ublox_gps_node/fix"
+      gps_timeout_s: 2.0
+      gps_sigma_max_m: 0.5               # 수평 표준편차가 이보다 크면 GPS 약함(위치 추정의 good_sigma_max 와 같은 값)
+      lidar_loc_topic: "/lio_sam_localization/state"
+      lidar_loc_ok: "Initialized"        # 이 값이면 라이다 위치 추정 정상. GPS 약함 AND 이것도 비정상 → 감속
+      lidar_loc_timeout_s: 3.0           # 상태가 이보다 오래되면 정상으로 치지 않는다(위치 추정 노드가 죽음)
+      min_free_width_m: 1.4              # 경로 앞 비어 있는 폭이 이보다 좁으면 감속(/costmap, 값 >= join_clear_lethal)
+      width_from_m: 1.0
+      width_to_m: 4.0
+      width_scan_half_m: 1.5
+      costmap_timeout_s: 1.0
+      person_mask_m: 0.6                 # 폭을 잴 때 인지된 사람 둘레 이 반경은 뺀다(사람은 사람 가지가 맡는다)
+      slow_speed: 0.5
+      enter_hold_s: 0.5
+      exit_hold_s: 1.0
+    person:
+      enable: true
+      corridor_half_m: 1.0               # 경로 중심에서 이 안의 사람만
+      range_m: 10.0
+      front_m: 0.6                       # 차량 중심 → 앞끝
+      walk_speed: 0.3                    # 경로 방향 속도가 이 이상이면 걷는 중(마주 옴 판정)
+      confirm_s: 0.3
+      oncoming_range_m: 8.0
+      oncoming_speed: 0.5
+      stop_gap_m: 1.5                    # 앞끝에서 이보다 가까이 마주 오면 정지
+      resume_gap_m: 2.2
+      stand_wait_s: 3.0                  # 바로 앞에서 멈춰 선 사람: 이만큼 더 서 있다가 최저 속도로 비켜 간다
+      unsure_stop_s: 2.0                 # 정지 거리 안에서 막 잡힌 사람: 다가오는지 알 때까지(길어야 이만큼) 선다
+      pass_clear_m: 1.0                  # 마주 오던 사람이 차량 중심 뒤로 이만큼 지나간 뒤 출발
+      lost_hold_s: 3.0                   # 마주 오던 사람이 지나가기 전에 사라지면 이만큼 위치를 예상해 감속·정지
+      follow_range_m: 6.0
+      follow_gap_m: 2.0
+      follow_gain: 0.5
+      follow_min_speed: 0.3              # 서 있는 사람 뒤에 묶이지 않게 남기는 속도
+      overtake: { side_offset_m: 0.6, side_width_m: 1.5 }   # 판단은 /bt/situation 에 기록만 한다
+    situation_topic: "/bt/situation"
+
     groot2_port: 0
+    tick_stats_sec: 60.0                 # [TICK] 틱 비용 통계(avg/max/주기 초과) 로그 주기 [s], 0 = 끔
+
+    # --- 횡단보도 (semantic layer crosswalk 폴리곤, 2026-11-27 설계 계약 v1) ---
+    # 폴리곤이 없으면 무동작. 정지는 /pause_command 주기 재발행.
+    crosswalk:
+      enable: true
+      semantic_topic: "/map_provider_node/semantic"   # map_interfaces/SemanticLayer (transient_local)
+      class_name: "crosswalk"
+      # 점유(기본 판정): pointcloud = 원시 라이다(PointCloud2) + 국소 지면 높이 필터(cloud_*_height_m) — 기본
+      #                  costmap = /costmap(OccupancyGrid) | none = 점유 판정 끔
+      # 11-27 Pod: costmap 은 횡단보도 옆 연석(0.17 m)을 ~420 셀 장애물로 세고 빈 평지에서도 1~18 셀이 깜빡여
+      # 보행자가 없어도 출발하지 못했다(X0 FAIL). 원시 점군 + 높이 필터로 바꾸자 X0 PASS.
+      # /velodyne_points_curb 는 쓰지 말 것 — 연석 검출기가 넣은 가상 벽 점이 섞인다.
+      occupancy_source: "pointcloud"
+      occupancy_topic: "/velodyne_points"
+      occupancy_cost_min: 100            # costmap 셀 >= 이 값만 센다(팽창 셀 제외, traversability 의 step 70 제외)
+      occupancy_timeout_s: 1.0           # 점유 입력이 이보다 오래되면 '미상' → 비어 있지 않음(출발 안 함)
+      occupancy_min_coverage: 0.9        # costmap 이 watch 영역(폴리곤+margin)을 이 비율 미만 덮으면(격자 밖·미지 셀) 미상
+      cloud_max_range_m: 20.0            # pointcloud: watch 영역 최원점이 센서에서 이 거리 밖이면 미상(안 보임 ≠ 없음)
+      cloud_ground_cell_m: 0.5           # pointcloud: 지면 추정 칸(칸마다 최저점, 주변 3x3 최소 = 국소 지면)
+      cloud_min_height_m: 0.3            # pointcloud: 국소 지면 위 이 높이 이상 점만 센다(연석·지면 잡음 제외). <= 0 이면 필터 끔
+      cloud_max_height_m: 2.2            # pointcloud: 이 높이 초과(가지·표지판 윗부분)는 세지 않는다
+      occupancy_margin_m: 0.5            # 폴리곤 확장 여유
+      occupancy_min_points: 3            # 이 수 이상이면 점유
+      self_radius_m: 0.8                 # 차량 중심 이 반경 안 점·셀은 무시(자기 반사)
+      # 검출(보강): jay_tracker /pcdet/detections TEXT Marker "<ClassName> <id>"
+      use_detections: true
+      detection_topic: "/pcdet/detections"
+      detection_classes: ["Pedestrian", "Cyclist"]   # 대소문자 무시
+      detection_timeout_s: 0.5
+      approach_margin_m: 2.0             # 폴리곤 + 이 거리 안 검출 = 접근 중 보행자
+      # 출발 조건(12-08 개정): 주행 영역이 인도라 횡단보도는 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상은
+      # 차도에서 접근하는 차량이고, 횡단보도 위 보행자는 함께 건너는 상대다(회피는 지역 경로계획 몫).
+      wait_pedestrians: false            # true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙, 차도 주행 관점)
+      vehicle:
+        enable: true                     # 정지선: 접근 차량 없음이 clear_hold_s 연속이어야 출발. 건너는 중: 접근 차량이 있으면 정지
+        source: "union"                  # union = 인지 모듈(위 perception.topic) + 자체 점군 군집, 둘 다 신선해야 출발 | perception = 인지 모듈만 | cloud = 점군만
+        trk_track_timeout_s: 1.0         # 인지 id 가 이만큼 안 보이면 이력 삭제
+        trk_gate_m: 2.5                  # 예측 위치와 이보다 어긋나면 이력을 비운다(id 재사용)
+        trk_max_speed: 20.0
+        cloud_topic: "/velodyne_points"  # source = cloud | union 일 때만 받는다
+        trk_min_travel_m: 1.5            # 처음 본 곳에서 이만큼 옮겨 가야 움직이는 차(멈춘 물체의 위치 떨림 제외)
+        sight_hold_s: 3.0                # 차도에서 본 차가 정지·멀어짐 확인 없이 사라지면 이 시간 출발 안 함
+        escape_margin_s: 0.3             # 차가 오기 전에 이 여유로 빠져나갈 수 있어야 '이미 차로 안 → 계속 주행'
+        intrude_max_m: 0.5               # 못 빠져나가면, 지금 서서 차로를 이만큼까지만 침범할 때 선다
+        watch_range_m: 35.0              # 횡단보도 옆 가장자리에서 도로 방향으로 보는 거리(라이다 유효 거리)
+        edge_margin_m: 0.3               # 차도 띠를 진입·진출 가장자리에서 줄이는 폭(인도 쪽 물체 제외)
+        min_speed: 1.5                   # [m/s] 도로 방향 속도가 이 이상이면 차량(보행자 걸음은 제외)
+        cluster_cell_m: 0.5
+        cluster_min_points: 3
+        track_gate_m: 2.5
+        vel_window_s: 0.5                # 속도 = 이 구간 변위 / 시간
+        vel_min_window_s: 0.25
+        track_timeout_s: 0.5
+        confirmed_timeout_s: 1.0         # 12-10: 확정 차는 가려져도 이만큼 유지하고 속도로 민다(짧은 가림이 반복되면 확정이 풀려 출발하던 것)
+        confirm_hits: 2                  # 연속 판정 횟수(점군 주기 단위)
+        band_margin_m: 1.0               # 횡단보도 폭 + 이 거리 안을 움직이는 물체가 지나는 중이면 위험
+        resume_hold_s: 1.5               # 건너는 중 양보 정지 해제: 정지 대상 차량 없음이 이만큼 연속
+        # 건너는 중 충돌 예상(12-08 세분화): 아직 그 차의 차로 앞이고 통과 시간이 겹치면 정지, 이미 차로 안이면 계속 주행
+        cross_yield_predict: true        # false = 접근 차량이 있으면 무조건 정지(종전)
+        conflict_margin_m: 0.5           # 차로·경로 띠에 더하는 공간 여유
+        time_margin_s: 1.0               # 두 통과 시간 구간 사이 여유
+        commit_margin_m: 0.2             # 멈춰도 차체 앞끝이 차로에서 이만큼 못 떨어지면 '이미 차로 안'
+        assumed_width_m: 2.0             # 보이는 폭이 좁을 때 가정하는 차 폭
+        assumed_length_m: 4.5            # 보이는 길이가 짧을 때 가정하는 차 길이
+        ego_react_s: 0.5                 # 정지 거리 = v·react + v²/(2·decel)
+        ego_decel: 1.0
+      # 비전(주 판정, 11-28): scripts/xw_vision_fusion.py = YOLO 사람 박스(ultralytics_ros2 /yolo/detections) + 박스 안
+      # 라이다 점 투영 거리 → 같은 TEXT Marker 형식. 신선하면 카메라 시야 부채꼴 안 라이다 점유는 세지 않고 비전에 맡긴다.
+      # 시야 밖·비전 끊김(timeout_s) 이면 라이다 점유가 백업한다. 비전 검출은 approach_margin 판정에 pcdet 와 함께 쓴다.
+      vision:
+        enable: true
+        topic: "/xw/vision/detections"
+        timeout_s: 0.5                   # 융합 노드는 검출 메시지마다(빈 배열 포함) 낸다 — 이보다 끊기면 라이다 백업
+        frame: "camera_link"             # 부채꼴 기준(x 전방·y 좌측)
+        fov_deg: 80.0                    # 부채꼴 전체각. RealSense 컬러 HFOV ~90°(07-14 bag camera_info) 보다 여유
+        min_range_m: 0.5
+        max_range_m: 15.0                # 이보다 먼 곳은 라이다 백업(박스가 작고 투영점이 적다)
+        suppress_lidar_in_fov: true      # false = 비전은 보강만(라이다 점유 전역 유지, 가장 보수적)
+      # 상태기
+      lookahead_m: 15.0
+      stop_offset_m: 1.0                 # 정지선 = 경로상 진입점 1.0 m 앞
+      slow_dist_m: 6.0                   # 정지선까지 이 거리 안이면 APPROACH(감속)
+      stop_tolerance_m: 0.3
+      approach_speed: 0.5                # [m/s] APPROACH 최고 속도
+      cross_speed: 1.0                   # [m/s] STOPPED(재출발)·CROSSING 최고 속도 (12-08: 0.5 → 1.0, 차도 위 시간을 줄인다)
+      # 신호등(12-08): 인식된 신호가 있으면 따른다 — 빨강·노랑 = 대기, 초록 = 출발(접근 차량 조건을 보지 않음).
+      # 인식 못함(0)·좌회전(4)·끊김(timeout_s)이면 차량 감시 규칙 그대로. 건너는 중 빨강으로 바뀌어도 끝까지 건넌다.
+      signal:
+        enable: true
+        topic: "/tl/state_id"            # std_msgs/Int32 (tl_roi_infer): 0 미인식, 1 red, 2 yellow, 3 green, 4 left
+        timeout_s: 2.5                   # 발행 쪽 keepalive 1 s
+        wait_timeout_s: 120.0            # 빨강 대기 중 assist 까지(일반 대기는 wait_timeout_s)
+      # 영상 횡단보도 인식(scripts/xw_crosswalk_vision.py, 12-15) 대조. 켜도 판정은 그대로다(위치 기준은 semantic 폴리곤) —
+      # 상태 JSON "vxw":{st,d,diff} 와 로그([XW] vision crosswalk ...)로만 남긴다. st = stale|none|seen|confirmed.
+      vision_xw:
+        enable: false
+        topic: "/xw/vision/crosswalk"    # std_msgs/String JSON {state, near:[x,y](map), ...}
+        timeout_s: 1.0
+        report_range_m: 8.0              # 폴리곤이 없는 곳에서 이 거리 안에 확정되면 경고(기록만)
+      min_stop_s: 2.0                    # 차량이 물리적으로 멈춘 시점(|v| < stopped_speed_eps)부터
+      stopped_speed_eps: 0.05            # [m/s]
+      speed_timeout_s: 0.5               # 속도(/hunter_status → odom twist)가 이보다 오래되면 미상 → 정지 명령 시점부터(폴백)
+      clear_hold_s: 1.5                  # 출발 가능(접근 차량 없음, wait_pedestrians 면 점유·검출도 비어 있음)이 이만큼 연속이어야 출발
+      wait_timeout_s: 30.0               # 넘으면 정지 유지 + /blocked_assist_request (CREEP 없음)
+      assist_repeat_s: 15.0
+      exit_margin_m: 1.0                 # 폴리곤을 벗어나 이만큼 지나면 NONE
+      pause_sec: 0.6                     # 정지 유지 /pause_command 한 번의 길이 [s]
+      pause_refresh_s: 0.2               # 그 재발행 주기 [s] (< pause_sec)
+      state_topic: "/bt/crosswalk_state" # std_msgs/String JSON, 모드 무관
+      state_pub_hz: 10.0                 # 전이 틱은 즉시 + 이 주기(폴리곤이 있을 때만)
+      map_frame: "map"
+      base_frame: "base_link"            # 차량 map 자세 = TF map->base_link (위치 토픽 /odom 이 odom 프레임이어도 맞게)

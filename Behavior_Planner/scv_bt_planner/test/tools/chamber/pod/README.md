@@ -1,6 +1,8 @@
 # BT 플래너 챔버 A/B — V100 Pod 실험 환경 (2026-09-29 구축)
 
-Pod: `ppub-claude/sim-dev-a-0` (d1-k8s, Tesla V100 32GB, CPU 12 / RAM 24Gi 한도, 홈 = Longhorn PVC 50Gi)
+Pod: `ppub-gazebo-sim/sim-dev-a-0`(ns 는 2026-10-19 `ppub-claude` 에서 개명) 또는 `sim-dev-b-0` (d1-k8s, Tesla V100 32GB, CPU 12 / RAM 24Gi 한도, 홈 = Longhorn PVC 50Gi).
+**10/19 부터 V100 2개 중 1개만 쓸 수 있다** — 어느 Pod 가 남는지 고정하지 않고 `pick_pod.sh`(Running + GPU 한도 있는 sim-dev Pod,
+vehicle_ws 가 있는 쪽 우선) 로 고른다. ppub 쪽 명령은 `P=$(bash pick_pod.sh); ~/bin/kubectl -n ppub-gazebo-sim exec $P -- …` 꼴로 쓴다.
 이미지: `harbor.cu.ac.kr/k8s_ros2/gazebo-desktop:stack2-20260901` (Ubuntu 22.04 · ROS 2 Humble · Gazebo 11.10 · selkies 데스크톱)
 
 ## 구성
@@ -63,3 +65,27 @@ Pod: `ppub-claude/sim-dev-a-0` (d1-k8s, Tesla V100 32GB, CPU 12 / RAM 24Gi 한�
 
 > 저장소 사본(2026-10-02): Pod `~/bt_chamber` 의 스크립트를 그대로 옮긴 것이다. 경로는 Pod(/home/ubuntu) 기준이며,
 > 사용할 때는 이 디렉터리 내용을 Pod `~/bt_chamber` 로 복사하고 `bt_viewer.py` 는 `../../bt_viewer.py` 를 함께 둔다.
+
+## 10/19 홈 PVC 초기화 발견 → 재구축 스크립트
+- 10/19 00:39 KST 점검: `sim-dev-a-0`·`sim-dev-b-0` 의 `/home/ubuntu` 가 **비어 있었다**(각 4 KB, 디렉터리 mtime 10/16 19:59·19:15 KST).
+  Pod 는 재시작되지 않았고(시작 09-07, restarts 0) PVC 바인딩도 그대로(`home-sim-dev-a-0`, 54d) — 볼륨 안의 내용만 지워진 상태.
+  vehicle_ws·scv_ws·scv_sim(챔버·bt_ab 결과)·bt_chamber·~/.local(torch) 전부 사라졌다. 10/16 이전 결과 파일은 ppub `~/scv_sim/bt_ab/` 사본만 남아 있다.
+- 재구축(ppub 에서): `bash ship_to_pod.sh` → 소스(command_center 작업 브랜치, SCV_MapManager `feature/mapnode-zone_park`, BehaviorTree.CPP,
+  hunter_msgs, pcd_ground_filter, robot_localization)·`scv_ws/tools`·챔버 월드·이 디렉터리를 전송하고 Pod 에서 `bootstrap_pod.sh`
+  (pip torch cu121 등 + `colcon build --packages-up-to …`)를 백그라운드로 띄운다. 로그 `~/bootstrap.log`, 끝에 `BOOTSTRAP_DONE`.
+  이미지에 sudo 가 없어 apt 는 못 쓴다(BT.CPP 는 소스 빌드). 521-0 auto 모드는 Pod 로의 쓰기(`kubectl exec … tar`)를 거부하므로
+  사용자가 `!` 로 직접 실행한다.
+- 10/19 V100 1개 체제: `ship_to_pod.sh` 는 Pod 를 `pick_pod.sh` 로 고른다(`POD=` 지정 가능, Running+GPU 아니면 중단). `env.sh` 는
+  `nvidia-smi -L` 로 GPU 를 확인해 없으면 CPU ray URDF + llvmpipe 로 내려간다(느림 — RTF 함께 기록). Pod 가 하나뿐이므로 데스크톱
+  스택과 챔버 런이 같은 Pod 를 쓴다 — 기존 "데스크톱 Gazebo 띄운 채 A/B 금지·동시 2 런 금지" 규칙이 상시 적용된다.
+- 구역(Zone) 전달 시험: `bash ~/bt_chamber/zone_run.sh zone1` — `chamber_20260803_graph_zones.json`(C03 crosswalk, C05·C06 shared_road,
+  `make_zone_graph.py` 로 생성) 을 sequential planner 가 `MapNode.zone` 으로 실어 보내고 BT 가 경로 노드에서 읽는다.
+  기대: bt.log `zone 지정 노드 3`, `[BEHAVIOR]` 에 overlay crosswalk/shared_road, C03 진입 전 pause 1회, verdict PASS_REACHED.
+- **10/19 14:47 결과(zone2, sim-dev-a-0, 16 패키지 재구축 뒤)**: PASS_REACHED, duration 315.5 s, min_goal_dist 0.03 m, distance 26.6 m.
+  bt.log `path route_to_C07: zone 지정 노드 3 (무시 0) — 경로 노드 zone 사용`; `[BEHAVIOR]` 전이 sidewalk → crosswalk(C03, pause before entry,
+  max_v 0.80) → sidewalk(C04) → shared_road(C05·C06, max_v 0.50) → sidewalk(C07 final). btlog: ZoneIs[crosswalk] 57 틱·ZoneIs[shared_road] 148 틱 SUCCESS,
+  ZoneEntryRules 57 SUCCESS(= PauseBeforeEntry 발동). loc_err_rms 26 m 는 datum=first_node 오프셋 지표로 run1~3(21 m)과 같은 성격.
+  결과 사본: ppub `~/scv_sim/bt_ab/zone/`.
+- 같은 날 무효 런 zone1 의 원인 2건(bootstrap 에 반영): ① pip 가 numba 의존으로 numpy 2.2 를 넣어 시스템 scipy ABI 파손 → mppi·curb 노드 즉사
+  (`numpy<1.25` 선고정); ② `scv_dual_ekf.launch.py` 가 `with_fastlio:=false` 여도 fast_lio 공유 디렉터리를 요구 → 런치 실패·EKF 미기동 →
+  planner "현재 위치 미수신"(`fast_lio_stub` ament 스텁). 또 `bootstrap_pod.sh` 는 `set -u` 앞에서 ROS setup.bash 를 source 해야 한다.

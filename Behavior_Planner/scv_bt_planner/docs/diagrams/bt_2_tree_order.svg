@@ -1,63 +1,178 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520" role="img" aria-label="루트 Sequence 아래 SafetyGuards, MissionReady, SafetyPause, ZoneEntryRules, BlockedEscalation(SelectBehavior Fallback), RefreshWaypoints 가 차례로 평가되고, 각 노드의 SUCCESS·FAILURE 조건이 옆에 적혀 있다.">
-  <style>
-  svg { color:#172019; font-family:"IBM Plex Sans KR","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; }
-  .box { fill:#FFFFFF; stroke:currentColor; stroke-width:1.2; }
-  .st { fill:#FFFFFF; stroke:currentColor; stroke-width:1.4; }
-  .st.on { fill:#E3F0EE; stroke:#0E6F6A; }
-  .st.bad { fill:#F7E3DF; stroke:#A2382B; }
-  .st.warn { fill:#F7EBDC; stroke:#A5621B; }
-  .ctl .box { fill:#E3F0EE; stroke:#0E6F6A; }
-  .cond .box { stroke-dasharray:4 3; }
-  .act .box { stroke-width:1.8; }
-  .in .box { fill:#EDF1EF; }
-  text { fill:currentColor; font-size:11.5px; }
-  .sub { font-size:10px; fill:#5D6A63; }
-  .lbl { font-size:10.5px; fill:#5D6A63; }
-  .head { font-size:11px; font-weight:600; letter-spacing:0.06em; fill:#5D6A63; }
-  .edge { stroke:currentColor; stroke-width:1.1; fill:none; }
-  .edge.acc { stroke:#0E6F6A; }
-  .edge.crit { stroke:#A2382B; }
-  .edge.warn { stroke:#A5621B; }
-  </style>
-  <rect width="860" height="520" fill="#F4F7F5"/>
-      <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
-      <g class="ctl"><rect class="box" x="20" y="16" width="130" height="34" rx="4"/><text x="85" y="38" text-anchor="middle">Sequence (루트)</text></g>
-      <line class="edge" x1="50" y1="50" x2="50" y2="490"/>
-      <!-- 1 -->
-      <line class="edge" x1="50" y1="84" x2="78" y2="84" marker-end="url(#a2)"/>
-      <g class="ctl"><rect class="box" x="80" y="66" width="150" height="36" rx="4"/><text x="155" y="89" text-anchor="middle">Fallback SafetyGuards</text></g>
-      <text x="245" y="80" class="lbl">Inverter(IsEmergencyStop) 가 SUCCESS 면 통과.</text>
-      <text x="245" y="95" class="lbl">비상정지면 Stop(reason) 이 request_stop 을 세우고 FAILURE → 틱 종료.</text>
-      <!-- 2 -->
-      <line class="edge" x1="50" y1="140" x2="78" y2="140" marker-end="url(#a2)"/>
-      <g class="cond"><rect class="box" x="80" y="122" width="150" height="36" rx="4"/><text x="155" y="145" text-anchor="middle">MissionReady</text></g>
-      <text x="245" y="136" class="lbl">경로 있음 ∧ 추종 중 ∧ 위치 있음 ∧ 정렬 대기 아님 → SUCCESS.</text>
-      <text x="245" y="151" class="lbl">아니면 FAILURE (아무것도 내지 않고 대기).</text>
-      <!-- 3 -->
-      <line class="edge" x1="50" y1="196" x2="78" y2="196" marker-end="url(#a2)"/>
-      <g class="act"><rect class="box" x="80" y="178" width="150" height="36" rx="4"/><text x="155" y="201" text-anchor="middle">SafetyPause</text></g>
-      <text x="245" y="192" class="lbl">목표 node_type=9 ∧ stop_flag → safety_pause_due (PauseCommand 2 s, 0.1 s 간격).</text>
-      <text x="245" y="207" class="lbl">항상 SUCCESS. 현행 safety_monitor 와 동일.</text>
-      <!-- 4 -->
-      <line class="edge" x1="50" y1="252" x2="78" y2="252" marker-end="url(#a2)"/>
-      <g class="ctl"><rect class="box" x="80" y="234" width="150" height="36" rx="4"/><text x="155" y="257" text-anchor="middle">ForceSuccess ZoneEntry</text></g>
-      <text x="245" y="248" class="lbl">ZoneIs(crosswalk) ∧ 목표 거리 ≤ 0.8 m ∧ 이 노드에 아직 미발동 → PauseBeforeEntry 2 s.</text>
-      <text x="245" y="263" class="lbl">행동 선택과 무관하게 항상 평가 (회전 중이어도 발동). 결과는 항상 SUCCESS.</text>
-      <!-- 5 -->
-      <line class="edge" x1="50" y1="322" x2="78" y2="322" marker-end="url(#a2)"/>
-      <g class="ctl"><rect class="box" x="80" y="292" width="150" height="60" rx="4"/><text x="155" y="316" text-anchor="middle">BlockedEscalation</text><text x="155" y="334" text-anchor="middle" class="sub">데코레이터</text></g>
-      <line class="edge" x1="230" y1="322" x2="258" y2="322" marker-end="url(#a2)"/>
-      <g class="ctl"><rect class="box" x="260" y="292" width="170" height="60" rx="4"/><text x="345" y="316" text-anchor="middle">Fallback SelectBehavior</text><text x="345" y="334" text-anchor="middle" class="sub">§5 결정 흐름</text></g>
-      <text x="445" y="304" class="lbl">자식(행동 선택)을 먼저 평가한 뒤 정체 상태기계를 한 스텝 돌린다.</text>
-      <text x="445" y="319" class="lbl">announce / creep_on / creep_off / assist 액션을 Context 에 적재.</text>
-      <text x="445" y="334" class="lbl">자식은 마지막 Drive(sidewalk) 가 항상 SUCCESS 라 실패하지 않는다.</text>
-      <!-- 6 -->
-      <line class="edge" x1="50" y1="392" x2="78" y2="392" marker-end="url(#a2)"/>
-      <g class="act"><rect class="box" x="80" y="374" width="150" height="36" rx="4"/><text x="155" y="397" text-anchor="middle">RefreshWaypoints</text></g>
-      <text x="245" y="388" class="lbl">마지막 발행 이후 map→odom 이 0.5 m 또는 5° 넘게 움직였으면 need_publish.</text>
-      <text x="245" y="403" class="lbl">현행 BP 의 앵커 이동 재발행과 동일 (8/3 필드 결함 대책).</text>
-      <text x="20" y="450" class="head">출력 소비 (틱 ④)</text>
-      <text x="20" y="470" class="lbl">프로필 키(node_type | overlay | 최종여부) 가 바뀌면 MPPIParams 발행 · creep 중이면 보류 → 웨이포인트 미발행 또는 need_publish 면 발행 · 그 외 1 Hz TargetWaypoints 재발행</text>
-      <text x="20" y="488" class="lbl">에스컬레이션 액션 처리 · pause 요청 발행 · 측위 힌트 변경 시 발행 · /bt/behavior 변경 시 발행</text>
-    </svg>
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="576pt" height="331.2pt" viewBox="0 0 576 331.2" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-22T22:04:43.418707</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 331.2 
+L 576 331.2 
+L 576 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 38.52 79.726377 
+L 238.104 79.726377 
+Q 239.7672 79.726377 239.7672 78.448464 
+L 239.7672 42.666899 
+Q 239.7672 41.388986 238.104 41.388986 
+L 38.52 41.388986 
+Q 36.8568 41.388986 36.8568 42.666899 
+L 36.8568 78.448464 
+Q 36.8568 79.726377 38.52 79.726377 
+z
+" clip-path="url(#p12817ec746)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 38.52 132.972754 
+L 238.104 132.972754 
+Q 239.7672 132.972754 239.7672 131.694841 
+L 239.7672 95.913275 
+Q 239.7672 94.635362 238.104 94.635362 
+L 38.52 94.635362 
+Q 36.8568 94.635362 36.8568 95.913275 
+L 36.8568 131.694841 
+Q 36.8568 132.972754 38.52 132.972754 
+z
+" clip-path="url(#p12817ec746)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 38.52 186.21913 
+L 238.104 186.21913 
+Q 239.7672 186.21913 239.7672 184.941217 
+L 239.7672 149.159652 
+Q 239.7672 147.881739 238.104 147.881739 
+L 38.52 147.881739 
+Q 36.8568 147.881739 36.8568 149.159652 
+L 36.8568 184.941217 
+Q 36.8568 186.21913 38.52 186.21913 
+z
+" clip-path="url(#p12817ec746)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 38.52 239.465507 
+L 238.104 239.465507 
+Q 239.7672 239.465507 239.7672 238.187594 
+L 239.7672 202.406029 
+Q 239.7672 201.128116 238.104 201.128116 
+L 38.52 201.128116 
+Q 36.8568 201.128116 36.8568 202.406029 
+L 36.8568 238.187594 
+Q 36.8568 239.465507 38.52 239.465507 
+z
+" clip-path="url(#p12817ec746)" style="fill: #ffd9a8; stroke: #000000; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 38.52 292.711884 
+L 238.104 292.711884 
+Q 239.7672 292.711884 239.7672 291.433971 
+L 239.7672 255.652406 
+Q 239.7672 254.374493 238.104 254.374493 
+L 38.52 254.374493 
+Q 36.8568 254.374493 36.8568 255.652406 
+L 36.8568 291.433971 
+Q 36.8568 292.711884 38.52 292.711884 
+z
+" clip-path="url(#p12817ec746)" style="fill: #ffffff; stroke: #000000; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="138.312" y="63.787369" transform="rotate(-0 138.312 63.787369)">SafetyGuards</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="257.508" y="64.357681" transform="rotate(-0 257.508 64.357681)">비상정지면 정지</text>
+   </g>
+   <g id="patch_7">
+    <path d="M 22.9968 71.0793 
+Q 22.9968 87.181947 22.9968 102.16656 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+    <path d="M 24.9968 98.16656 
+L 22.9968 102.16656 
+L 20.9968 98.16656 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="138.312" y="116.954058" transform="rotate(-0 138.312 116.954058)">SelfDiagnosis</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'" transform="translate(257.508 112.22437)">차량 하드웨어 이상이면 정지 유지</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'" transform="translate(257.508 122.22437)">(오류 코드·모터 드라이버·수신 끊김)</text>
+   </g>
+   <g id="patch_8">
+    <path d="M 22.9968 124.325677 
+Q 22.9968 140.428324 22.9968 155.412937 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+    <path d="M 24.9968 151.412937 
+L 22.9968 155.412937 
+L 20.9968 151.412937 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="138.312" y="170.280122" transform="rotate(-0 138.312 170.280122)">MissionReady</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="257.508" y="170.850435" transform="rotate(-0 257.508 170.850435)">경로·위치 수신 확인</text>
+   </g>
+   <g id="patch_9">
+    <path d="M 22.9968 177.572054 
+Q 22.9968 193.674701 22.9968 208.659314 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+    <path d="M 24.9968 204.659314 
+L 22.9968 208.659314 
+L 20.9968 204.659314 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="138.312" y="224.096812" transform="rotate(-0 138.312 224.096812)">BehaviorSelector</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'" transform="translate(257.508 219.096812)">상황별 행동 선택 + 정체 대응</text>
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'" transform="translate(257.508 229.096812)">횡단보도 → 환경 → 사람 → 기본 경로 추종</text>
+   </g>
+   <g id="patch_10">
+    <path d="M 22.9968 230.818431 
+Q 22.9968 246.921078 22.9968 261.905691 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+    <path d="M 24.9968 257.905691 
+L 22.9968 261.905691 
+L 20.9968 257.905691 
+" style="fill: none; stroke: #000000; stroke-linecap: round"/>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="138.312" y="276.772876" transform="rotate(-0 138.312 276.772876)">RefreshWaypoints</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 10px; font-family: 'Noto Sans CJK JP'; text-anchor: start" x="257.508" y="277.343188" transform="rotate(-0 257.508 277.343188)">경유점 재발행</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 9px; font-family: 'Noto Sans CJK JP'; text-anchor: start; fill: #444444" x="38.52" y="314.010435" transform="rotate(-0 38.52 314.010435)">기본은 전역 경로 단순 추종 — graph 지도에서는 위치·연결만 읽는다</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 11px; font-family: 'Noto Sans CJK JP'; text-anchor: middle" x="288" y="20.48" transform="rotate(-0 288 20.48)">scv_bt_planner 행동 트리 — 20 Hz마다 위에서 아래로 평가</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p12817ec746">
+   <rect x="10.8" y="26.48" width="554.4" height="293.92"/>
+  </clipPath>
+ </defs>
+</svg>
