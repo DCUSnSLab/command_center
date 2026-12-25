@@ -265,6 +265,33 @@ TEST(Person, FollowCapIsSteadyUnderNoise)
   EXPECT_LE(changes, 12) << "40초 동안";
 }
 
+// 지역 경로계획이 앞사람을 비켜 차가 경로에서 1.2 m 왼쪽에 있을 때: 정면의 마주 오는 사람은 경로에서 멀어도 본다
+TEST(Person, OncomingInFrontOfOffsetVehicleStops)
+{
+  Sim s; s.in.pose = xw::Pt{0, 1.2};
+  bool capped = false;
+  for (int i = 0; i < 60; ++i) {
+    const double x = 6.0 - 0.1 * i;
+    const auto& o = s.step({ped(1, x, 1.3)});
+    if (o.oncoming_cap) capped = true;
+    if (x > 0.2 && x < 1.9) EXPECT_TRUE(o.stop) << "x=" << x;
+  }
+  EXPECT_TRUE(capped);
+  Sim c;   // 차가 경로 위에 있으면 같은 사람은 띠 밖이다
+  for (int i = 0; i < 50; ++i) { const auto& o = c.step({ped(1, 6.0 - 0.1 * i, 1.3)}); EXPECT_FALSE(o.stop); EXPECT_FALSE(o.oncoming_cap); }
+}
+
+// 경로로 돌아가는 쪽(경로와 차 사이)도 본다. 반대쪽 바깥은 넓어지지 않는다
+TEST(Person, OffsetVehicleBandCoversReturnToPathOnly)
+{
+  Sim a; a.in.pose = xw::Pt{0, 2.4};
+  for (int i = 0; i < 48; ++i) a.step({ped(1, 6.0 - 0.1 * i, 1.2)});
+  EXPECT_TRUE(a.m.output().stop);
+  Sim b; b.in.pose = xw::Pt{0, 1.2};
+  for (int i = 0; i < 48; ++i) b.step({ped(1, 6.0 - 0.1 * i, -1.3)});
+  EXPECT_FALSE(b.m.output().stop); EXPECT_TRUE(b.m.output().persons.empty());
+}
+
 TEST(Person, SpeedIsInMapDirectionAndIgnoresMapJumps)
 {
   Sim s;   // 고정 프레임이 90° 돌아가 있어도 같은 판정

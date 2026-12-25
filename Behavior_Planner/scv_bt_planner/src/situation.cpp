@@ -208,6 +208,10 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
   const auto ego = project(*in.pose, in.path);
   if (!ego) { out_.state = "unknown: no path"; return out_; }
 
+  // 보는 띠: 경로 중심과 차량의 실제 옆 위치 사이 전체에 양쪽 여유. 지역 경로계획이 장애물을 비켜 경로를 벗어나 있으면
+  // 경로만 볼 때 차 바로 앞의 사람을 놓친다
+  const double band_lo = std::min(0.0, ego->lateral), band_hi = std::max(0.0, ego->lateral);
+  const auto inBand = [&](double lateral, double half) { return lateral >= band_lo - half && lateral <= band_hi + half; };
   double near_coming_t = -1e9;
   bool unsure = false, passing = false;
   for (auto& [id, tr] : tracks_) {
@@ -236,10 +240,10 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       q.v_along = tr.vm.x * f->dir.x + tr.vm.y * f->dir.y;
       q.vel_ok = true;
     }
-    const bool in_band = std::fabs(q.lateral) <= p_.corridor_half_m + (tr.in_way ? p_.corridor_hyst_m : 0.0);
+    const bool in_band = inBand(q.lateral, p_.corridor_half_m + (tr.in_way ? p_.corridor_hyst_m : 0.0));
     const bool in_way = in_band && f->s > ego->s && q.gap <= p_.range_m;
     // 서 있는 차 옆을 지나는 중: 뒤끝을 벗어날 때까지는 움직이지 않는다
-    if (std::fabs(q.lateral) <= p_.corridor_half_m + p_.corridor_hyst_m && f->s <= ego->s && f->s > ego->s - p_.pass_clear_m &&
+    if (inBand(q.lateral, p_.corridor_half_m + p_.corridor_hyst_m) && f->s <= ego->s && f->s > ego->s - p_.pass_clear_m &&
         now - tr.coming_t < p_.stand_wait_s) passing = true;
     tr.in_way = in_way;
     const bool coming = in_way && q.vel_ok && q.v_along <= -p_.walk_speed;
@@ -274,7 +278,7 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       const double age = last_t_ - kv.second.hist.back().t;
       return kv.second.coming && age < 0.15 && std::hypot(kv.second.c.x - c.x, kv.second.c.y - c.y) <= p_.lost_jump_m; });   // 다시 확인됐다(마주 오는 사람일 때만 — 옆의 앞사람을 그 사람으로 착각하지 않게)
     if (!f || dt > p_.lost_hold_s || found || f->s <= ego->s - p_.pass_clear_m ||
-        std::fabs(f->lateral) > p_.corridor_half_m + p_.corridor_hyst_m) { it = lost_.erase(it); continue; }
+        !inBand(f->lateral, p_.corridor_half_m + p_.corridor_hyst_m)) { it = lost_.erase(it); continue; }
     ++out_.lost;
     const double gap = f->s - ego->s - p_.front_m;
     if (gap <= p_.oncoming_range_m) out_.oncoming_cap = p_.oncoming_speed;
