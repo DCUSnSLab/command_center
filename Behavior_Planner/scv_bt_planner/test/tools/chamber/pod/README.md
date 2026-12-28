@@ -78,9 +78,9 @@ vehicle_ws 가 있는 쪽 우선) 로 고른다. ppub 쪽 명령은 `P=$(bash pi
 - 10/19 V100 1개 체제: `ship_to_pod.sh` 는 Pod 를 `pick_pod.sh` 로 고른다(`POD=` 지정 가능, Running+GPU 아니면 중단). `env.sh` 는
   `nvidia-smi -L` 로 GPU 를 확인해 없으면 CPU ray URDF + llvmpipe 로 내려간다(느림 — RTF 함께 기록). Pod 가 하나뿐이므로 데스크톱
   스택과 챔버 런이 같은 Pod 를 쓴다 — 기존 "데스크톱 Gazebo 띄운 채 A/B 금지·동시 2 런 금지" 규칙이 상시 적용된다.
-- 구역(Zone) 전달 시험: `bash ~/bt_chamber/zone_run.sh zone1` — `chamber_20260803_graph_zones.json`(C03 crosswalk, C05·C06 shared_road,
-  `make_zone_graph.py` 로 생성) 을 sequential planner 가 `MapNode.zone` 으로 실어 보내고 BT 가 경로 노드에서 읽는다.
-  기대: bt.log `zone 지정 노드 3`, `[BEHAVIOR]` 에 overlay crosswalk/shared_road, C03 진입 전 pause 1회, verdict PASS_REACHED.
+- 구역(Zone) 전달 시험(10/19 당시 구조의 기록. 지금은 경로 노드가 Zone 을 보내지 않고 BT 도 읽지 않아 아래 기대 결과가 나오지 않는다): `bash ~/bt_chamber/zone_run.sh zone1` — `chamber_20260803_graph_zones.json`(C03 crosswalk, C05·C06 shared_road,
+  `make_zone_graph.py` 로 생성) 을 sequential planner 가 `MapNode.zone` 으로 실어 보내고 BT 가 경로 노드에서 읽었다.
+  당시 기대: bt.log `zone 지정 노드 3`, `[BEHAVIOR]` 에 overlay crosswalk/shared_road, C03 진입 전 pause 1회, verdict PASS_REACHED.
 - **10/19 14:47 결과(zone2, sim-dev-a-0, 16 패키지 재구축 뒤)**: PASS_REACHED, duration 315.5 s, min_goal_dist 0.03 m, distance 26.6 m.
   bt.log `path route_to_C07: zone 지정 노드 3 (무시 0) — 경로 노드 zone 사용`; `[BEHAVIOR]` 전이 sidewalk → crosswalk(C03, pause before entry,
   max_v 0.80) → sidewalk(C04) → shared_road(C05·C06, max_v 0.50) → sidewalk(C07 final). btlog: ZoneIs[crosswalk] 57 틱·ZoneIs[shared_road] 148 틱 SUCCESS,
