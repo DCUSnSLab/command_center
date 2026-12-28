@@ -25,7 +25,7 @@ def generate_launch_description():
         DeclareLaunchArgument('current_position_topic', default_value='/odometry/global'),
         DeclareLaunchArgument('planned_path_topic', default_value='/planned_path_detailed'),
         DeclareLaunchArgument('map_file_path', default_value='',
-                              description='graph.json (Zone 조회). 비우면 전 노드 sidewalk'),
+                              description='쓰지 않는다(상위 런치 호환용)'),
         DeclareLaunchArgument('tree_file',
                               default_value=os.path.join(share, 'behavior_trees', 'scv_behavior.xml')),
         DeclareLaunchArgument('profiles_file',

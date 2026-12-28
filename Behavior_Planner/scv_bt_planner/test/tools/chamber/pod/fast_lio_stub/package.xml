@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>fast_lio</name>
+  <version>0.0.1</version>
+  <description>
+    챔버(Pod) 전용 스텁. robot_localization scv_dual_ekf.launch.py 가 with_fastlio:=false 여도
+    런치 기술 생성 시 get_package_share_directory('fast_lio') 를 평가하므로 공유 디렉터리만 있으면 된다.
+    실제 FAST-LIO 는 Gazebo 에서 sim_relays 가 대체한다(groundtruth -> /odometry/fast_lio). 차량에는 설치하지 말 것.
+  </description>
+  <maintainer email="junhp12345@gmail.com">Park</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

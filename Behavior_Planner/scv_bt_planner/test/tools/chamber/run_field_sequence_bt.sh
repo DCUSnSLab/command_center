@@ -174,7 +174,8 @@ rc_phase() {
   # 10/01: 모드별 프로세스 kill/재기동 → 한 프로세스 + 모드 파일. 재기동한 참여자가 간헐적으로
   # 디스커버리되지 않아(run3 bt3: 자율 전환이 BT·base_mux 에 미도달) 런이 RC 뒤에 멈추는 플레이크를 없앤다.
   echo 0 > "$LOGD/hunter_mode"
-  python3 "$G/hunter_status_pub.py" 0 --mode-file "$LOGD/hunter_mode" --ros-args -p use_sim_time:=true > "$LOGD/hs.log" 2>&1 &
+  # SCV_HUNTER_STATUS_PUB: /hunter_status 발행기 교체(기본 = 원본, 종전과 동일). 횡단보도 시험은 linear_velocity 를 채운 사본을 쓴다.
+  python3 "${SCV_HUNTER_STATUS_PUB:-$G/hunter_status_pub.py}" 0 --mode-file "$LOGD/hunter_mode" --ros-args -p use_sim_time:=true > "$LOGD/hs.log" 2>&1 &
   local HS=$!
 
   # 베이스 명령 중재 — control_mode 에 따라 자율/RC 를 통과시킨다.
@@ -231,5 +232,6 @@ rc_phase & RCPID=$!
 "$(dirname "$0")/run_gazebo_experiment_bt.sh" "$RESULT" "$DUR" 0
 kill $RCPID 2>/dev/null
 pkill -f hunter_status_pub.py 2>/dev/null
+pkill -f hunter_status_pub_xw.py 2>/dev/null
 pkill -f base_mux_sim.py 2>/dev/null
 exit 0

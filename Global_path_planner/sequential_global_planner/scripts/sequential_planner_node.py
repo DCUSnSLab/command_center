@@ -271,7 +271,7 @@ class SequentialPlannerNode(Node):
             
         return heading_deg
     
-    def calculate_node_headings(self, map_data: MapData) -> None:
+    def calculate_node_headings(self, map_data: GraphLayer) -> None:
         """Calculate headings for nodes with heading = 0.0 based on sequential order"""
         for i, node in enumerate(map_data.nodes):
             if abs(node.heading_deg) < 1e-6:  # heading is approximately 0.0
@@ -279,8 +279,8 @@ class SequentialPlannerNode(Node):
                     # Calculate heading from previous node
                     prev_node = map_data.nodes[i-1]
                     calculated_heading = self.calculate_heading(
-                        prev_node.utm_info.easting, prev_node.utm_info.northing,
-                        node.utm_info.easting, node.utm_info.northing
+                        prev_node.easting, prev_node.northing,   # GraphLayer MapNode(절대 UTM) — 옛 gmserver utm_info 아님
+                        node.easting, node.northing
                     )
                     node.heading_deg = calculated_heading
                     
@@ -439,6 +439,8 @@ class SequentialPlannerNode(Node):
             else:
                 gn.heading_deg = float(node_data.get('Heading', 0.0))
             gn.source = str(node_data.get('src', 'slam'))
+            # 구역(Zone) — map_provider 와 같은 규약: Node.Zone 문자열 그대로, 없으면 빈 값(소비자가 sidewalk 로 간주)
+            gn.zone = str(node_data.get('Zone', ''))
             map_data.nodes.append(gn)
 
         for link_data in self.links_data:

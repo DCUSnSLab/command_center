@@ -1,0 +1,156 @@
+{
+  "Node": [
+    {
+      "ID": "C00",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": 2.75,
+        "Northing": 4.75,
+        "Zone": "sim"
+      }
+    },
+    {
+      "ID": "C01",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": 1.694,
+        "Northing": 6.306,
+        "Zone": "sim"
+      }
+    },
+    {
+      "ID": "C02",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": 0.28,
+        "Northing": 7.72,
+        "Zone": "sim"
+      }
+    },
+    {
+      "ID": "C03",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": -1.442,
+        "Northing": 8.688,
+        "Zone": "sim"
+      },
+      "Zone": "crosswalk"
+    },
+    {
+      "ID": "C04",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": -3.432,
+        "Northing": 8.786,
+        "Zone": "sim"
+      }
+    },
+    {
+      "ID": "C05",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": -5.183,
+        "Northing": 9.696,
+        "Zone": "sim"
+      },
+      "Zone": "shared_road"
+    },
+    {
+      "ID": "C06",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": -6.504,
+        "Northing": 11.192,
+        "Zone": "sim"
+      },
+      "Zone": "shared_road"
+    },
+    {
+      "ID": "C07",
+      "NodeType": 1,
+      "GpsInfo": {
+        "Lat": 0.0,
+        "Long": 0.0,
+        "Alt": 0.0
+      },
+      "UtmInfo": {
+        "Easting": -7.754,
+        "Northing": 12.754,
+        "Zone": "sim"
+      }
+    }
+  ],
+  "Link": [
+    {
+      "ID": "L00",
+      "FromNodeID": "C00",
+      "ToNodeID": "C01"
+    },
+    {
+      "ID": "L01",
+      "FromNodeID": "C01",
+      "ToNodeID": "C02"
+    },
+    {
+      "ID": "L02",
+      "FromNodeID": "C02",
+      "ToNodeID": "C03"
+    },
+    {
+      "ID": "L03",
+      "FromNodeID": "C03",
+      "ToNodeID": "C04"
+    },
+    {
+      "ID": "L04",
+      "FromNodeID": "C04",
+      "ToNodeID": "C05"
+    },
+    {
+      "ID": "L05",
+      "FromNodeID": "C05",
+      "ToNodeID": "C06"
+    },
+    {
+      "ID": "L06",
+      "FromNodeID": "C06",
+      "ToNodeID": "C07"
+    }
+  ]
+}

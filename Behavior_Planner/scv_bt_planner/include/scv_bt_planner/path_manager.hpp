@@ -14,7 +14,6 @@ struct PathNode {
   std::string id;
   double x = 0.0;        // 절대 UTM easting (map 프레임 좌표가 아님)
   double y = 0.0;        // 절대 UTM northing
-  int node_type = 1;
   double heading_deg = 0.0;  // ENU, 동쪽 0, 반시계 양
 };
 

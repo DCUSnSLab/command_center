@@ -1,57 +1,59 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  SCV 행동 트리 (2026-09-28 설계 초안).
+  SCV 행동 트리 (2026-12-21 개편: 그래프 노드 유형(node_type) 의존 제거).
 
-  모든 노드는 즉시 SUCCESS/FAILURE 를 돌려주는 '결정 트리' 방식이다 — 20 Hz 마다
-  루트부터 다시 평가하고, 상태(에스컬레이션 타이머·pause 발동 여부·발행 이력)는
-  Context 에 둔다. RUNNING 을 쓰지 않으므로 Sequence/Fallback 이 매 틱 처음부터 돈다.
+  기본 동작은 글로벌 플래너가 준 전역 경로의 단순 추종이다. 상황별 동작은 BehaviorSelector 안에서만 고른다.
+  graph.json 노드의 type·zone 값은 읽지 않는다.
 
-  동작 동등성 원칙: Zone 이 없는 지도에서는 simple_behavior_planner 와 같은 결정을
-  내야 한다. 구역·회전 행동은 지도에 Zone 이 있거나 경로에 실제 회전이 있을 때만 켜진다.
+  모든 노드는 즉시 SUCCESS/FAILURE 를 돌려주는 결정 트리 방식이다 — 20 Hz 마다 루트부터 다시 평가하고,
+  상태(에스컬레이션 타이머·정지 이력·발행 이력)는 Context 에 둔다. RUNNING 을 쓰지 않는다.
+
+  루트 5단계: SafetyGuards → SelfDiagnosis → MissionReady → BehaviorSelector → RefreshWaypoints
 -->
 <root BTCPP_format="4" main_tree_to_execute="ScvBehavior">
   <BehaviorTree ID="ScvBehavior">
     <Sequence name="Root">
 
-      <!-- 안전 가드: 비상정지면 Stop(항상 FAILURE) 으로 이번 틱을 끝낸다 -->
+      <!-- 1. 안전 가드: 비상정지면 Stop(항상 FAILURE) 으로 이번 틱을 끝낸다 -->
       <Fallback name="SafetyGuards">
         <Inverter><IsEmergencyStop/></Inverter>
         <Stop reason="emergency_stop"/>
       </Fallback>
 
-      <!-- 경로·위치 수신, 합류 정렬 완료 -->
+      <!-- 2. 자가 진단: 차량 하드웨어(/hunter_status 의 error_code·모터 드라이버·배터리·수신 끊김) 이상이면
+              Hold(항상 FAILURE) 로 정지를 유지한다. 비상정지 래치가 아니라 pause 갱신이라 원인이 사라지면 풀린다.
+              상태 수신만 끊긴 경우는 횡단 중이면 건넌 뒤에 정지한다(고장 보고는 바로 정지). -->
+      <Fallback name="SelfDiagnosis">
+        <VehicleHealthy/>
+        <Hold reason="self_diagnosis"/>
+      </Fallback>
+
+      <!-- 3. 경로·위치 수신, 합류 정렬 완료 -->
       <MissionReady/>
 
-      <!-- node_type 9 + stop_flag: 안전 pause (원본 safety_monitor 와 동일, 항상 SUCCESS) -->
-      <SafetyPause/>
-
-      <!-- 위험 지대 경유점: 목표·다음 경유점이 코스트맵 치명 영역(구덩이·장애물) 안이면 경로 옆 빈 곳으로
-           비켜 놓고, 빈 곳이 없으면 현재 목표를 건너뛴다(최종 노드 제외). 항상 SUCCESS (2026-10-02) -->
-      <AvoidHazardWaypoints clear_radius="0.75" max_shift="2.0" lookahead="3" min_dist="1.5" max_dist="6.5" allow_skip="true"/>
-
-      <!-- 구역 진입 규칙: 행동 선택과 무관하게 항상 평가 (회전 중이어도 횡단보도 진입 전 정지) -->
-      <ForceSuccess>
-        <Sequence name="ZoneEntryRules">
-          <ZoneIs zone="crosswalk"/>
-          <PauseBeforeEntry sec="2.0"/>
-        </Sequence>
-      </ForceSuccess>
-
-      <!-- 정체 에스컬레이션: 자식이 고른 행동 위에 WAIT/CREEP/ASSIST 를 얹는다 -->
-      <BlockedEscalation>
+      <!-- 4. 행동 선택: 위에서부터 처음 맞는 가지 하나. 정체 대응(WAIT/CREEP/ASSIST)은 고른 행동 위에 얹힌다.
+              지도는 위치만 준다(graph = 경로, semantic = 횡단보도 위치). 조건은 상황 판단(situation.hpp) 결과를 읽는다.
+                Crosswalk         : 횡단보도 상태기(NONE→APPROACH→STOPPED→CROSSING)가 동작 중. 차는 인지 모듈 결과로 확인.
+                                    건너는 중 차도에서 서지 않도록 다른 가지보다 먼저 평가한다.
+                EnvironmentUnsafe : 장애물 센서 끊김(정지) / 위치를 믿기 어려움·폭이 좁음(감속).
+                PersonOncoming    : 마주 오는 사람 — 감속, 아주 가까우면 정지. (인지 모듈)
+                OvertakePerson    : 앞사람 추월 판단 — 지금은 기록만 하고 항상 다음 가지로 넘긴다. (인지 모듈)
+                PersonFollow      : 앞사람과 간격을 두고 속도를 맞춘다. (인지 모듈)
+                FollowPath        : 기본 — 전역 경로 단순 추종(sidewalk 프로필).
+              SafetyLimit 은 환경·사람 제한을 함께 건다 — 환경 가지가 뽑혀도 사람 앞 정지는 빠지지 않는다.
+              횡단보도 가지에서는 차도에 들어서기 전까지만 건다. -->
+      <BlockedEscalation name="BehaviorSelector">
         <Fallback name="SelectBehavior">
-          <Sequence><NeedsReverse/>                          <Drive profile="reverse"/></Sequence>
-          <Sequence><IsTurn dir="left"  min_deg="35" window_m="6"/> <Drive profile="turn_left"/></Sequence>
-          <Sequence><IsTurn dir="right" min_deg="35" window_m="6"/> <Drive profile="turn_right"/></Sequence>
-          <Sequence><ZoneIs zone="crosswalk"/>   <Drive profile="crosswalk"/></Sequence>
-          <Sequence><ZoneIs zone="shared_road"/> <Drive profile="shared_road"/></Sequence>
-          <Sequence><ZoneIs zone="gps_denied"/>  <Drive profile="gps_denied"/></Sequence>
-          <Sequence><ZoneIs zone="road"/>        <Drive profile="road"/></Sequence>
-          <Drive profile="sidewalk"/>
+          <Sequence name="Crosswalk"><CrosswalkStop/><CrosswalkActive/><SafetyLimit/><Drive profile="crosswalk"/></Sequence>
+          <Sequence name="Environment"><EnvironmentUnsafe/><SafetyLimit/><Drive profile="caution"/></Sequence>
+          <Sequence name="Oncoming"><PersonOncoming/><SafetyLimit/><Drive profile="yield_person"/></Sequence>
+          <OvertakePerson/>
+          <Sequence name="PersonFollow"><PersonAhead/><SafetyLimit/><Drive profile="follow_person"/></Sequence>
+          <Drive name="FollowPath" profile="sidewalk"/>
         </Fallback>
       </BlockedEscalation>
 
-      <!-- 앵커(map→odom) 이동 시 웨이포인트 재발행 요청 -->
+      <!-- 5. 앵커(map→odom) 이동 시 웨이포인트 재발행 요청 -->
       <RefreshWaypoints move_m="0.5" yaw_deg="5.0"/>
 
     </Sequence>

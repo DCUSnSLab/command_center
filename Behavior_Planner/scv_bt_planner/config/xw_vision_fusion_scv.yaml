@@ -1,0 +1,18 @@
+# xw_vision_fusion 실차(SCV) 파라미터 — 현재 차량 D555 장착 후보정 (2026-12-03, 로컬 전용·임시)
+# 차량 URDF(tf_mounts.xacro, 10-01 573c535)의 camera_link 는 09-14 ICP 값(pitch 10.75° 아래)인데 실제 카메라는 거의 수평이다.
+# 11-06~12-02 bag 6개 깊이↔라이다 정합: bag 별 최적 pitch -9.9~-11.1°, yaw +2.8~+4.0° → 공통값 -10.6 / +3.4 가
+# bag 최적 점수의 88~98 % 를 회복(보정 없음 0.05 → 0.32~0.40). YOLO 사람 박스: |rel|>50 % 어긋남 11-12 62→4, 12-02 15→4.
+# 근본 해결은 URDF 수정 — 그때 이 파일의 pitch·yaw 를 0 으로 돌린다. 10-21~10-29 구성(-5°)에는 맞지 않는다.
+#   ros2 run scv_bt_planner xw_vision_fusion.py --ros-args --params-file config/xw_vision_fusion_scv.yaml
+xw_vision_fusion:
+  ros__parameters:
+    camera_flipped_180: false        # D555 는 정립(거꾸로 장착은 D435 3대)
+    extrinsic_pitch_deg: -10.6
+    extrinsic_yaw_deg: 3.4
+# 영상 횡단보도 인식 노드(scripts/xw_crosswalk_vision.py, 12-15)도 같은 카메라 보정을 쓴다. weights 는 실행할 때 준다.
+xw_crosswalk_vision:
+  ros__parameters:
+    camera_flipped_180: false
+    extrinsic_pitch_deg: -10.6
+    extrinsic_yaw_deg: 3.4
+    ground_z: 0.0                    # base_link 지면 z(12-02 bag 라이다 실측 중앙값 +0.02)
