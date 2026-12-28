@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""graph.json 에 구역(Zone) 속성을 넣은 사본을 만든다 — 10/19 챔버 Zone 시험용(그때의 구조).
-
-지금은 경로 노드(sequential_global_planner)가 Zone 을 보내지 않고 scv_bt_planner 도 읽지 않는다.
-그래서 이 사본을 써도 차량 동작은 바뀌지 않는다.
+"""graph.json 에 구역(Zone) 속성을 넣은 사본을 만든다 — 챔버/운용 지도의 Zone 시험용.
 
     make_zone_graph.py <in.json> <out.json> ID=zone [ID=zone ...] [--design <in.design.json> <out.design.json>]
 
-- Zone 값은 다음만 허용: sidewalk | road | crosswalk | shared_road | gps_denied.
-- 지정하지 않은 노드는 손대지 않는다.
+- Zone 값은 scv_bt_planner 가 아는 것만 허용: sidewalk | road | crosswalk | shared_road | gps_denied.
+- 지정하지 않은 노드는 손대지 않는다(Zone 없음 = sidewalk 로 간주되어 종전 동작).
 - --design 을 주면 챔버 design.json 을 복사하면서 "graph" 경로만 out.json 으로 바꾼다(하니스 run_field_sequence_bt.sh 가
-  design 의 graph 를 sequential_global_planner 의 map_file 로 넘긴다).
+  design 의 graph 를 sequential_global_planner 의 map_file 로 넘기고, 플래너가 Node.Zone 을 MapNode.zone 에 실어 보낸다).
 
 예) 챔버 C03 횡단보도, C05·C06 보행자 공유 도로:
     make_zone_graph.py chamber_20260803_graph.json chamber_20260803_graph_zones.json \
