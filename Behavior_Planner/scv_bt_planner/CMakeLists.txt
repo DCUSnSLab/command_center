@@ -67,9 +67,22 @@ target_link_libraries(${PROJECT_NAME}_bt PUBLIC ${PROJECT_NAME}_core behaviortre
 # ---- ROS 노드 ---------------------------------------------------------------
 add_executable(bt_planner_node src/bt_planner_node.cpp)
 target_link_libraries(bt_planner_node ${PROJECT_NAME}_bt)
-ament_target_dependencies(bt_planner_node
-  rclcpp std_msgs geometry_msgs nav_msgs sensor_msgs visualization_msgs tf2 tf2_ros tf2_geometry_msgs
-  command_center_interfaces map_interfaces hunter_msgs tracking_msgs ament_index_cpp)
+target_link_libraries(bt_planner_node
+  ${rclcpp_TARGETS}
+  ${std_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
+  ${tf2_TARGETS}
+  ${tf2_ros_TARGETS}
+  ${tf2_geometry_msgs_TARGETS}
+  ${command_center_interfaces_TARGETS}
+  ${map_interfaces_TARGETS}
+  ${hunter_msgs_TARGETS}
+  ${tracking_msgs_TARGETS}
+  ${ament_index_cpp_TARGETS}
+)
 
 install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME}_bt
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
