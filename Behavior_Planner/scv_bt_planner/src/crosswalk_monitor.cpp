@@ -776,6 +776,26 @@ void CrosswalkMonitor::updateTrk(const Input& in)
   }
 }
 
+bool CrosswalkMonitor::leadBlocks(const Input& in) const
+{
+  if (p_.lead_room_m < 0.0 || !p_.watch_vehicles || !in.lead || !in.pose || !road_) return false;
+  const double ue = road_->u(*in.pose), r = p_.self_radius_m;
+  if (ue + r + in.lead->gap >= road_->u1) return false;              // 앞사람이 이미 차도를 벗어났다
+  const double dist = road_->u1 + r - ue;                            // 차체 뒤끝까지 차도를 벗어나는 거리
+  if (dist <= 0.0) return false;
+  return in.lead->gap + in.lead->speed * dist / std::max(p_.cross_speed, 0.1) < dist + p_.lead_room_m;
+}
+
+bool CrosswalkMonitor::isWalker(const Car& c) const
+{
+  if (std::fabs(c.speed) >= 2.5) return false;
+  const double u = 0.5 * (c.u0 + c.u1), v = 0.5 * (c.vmin + c.vmax);
+  return std::any_of(trk_.begin(), trk_.end(), [&](const auto& kv) {
+    const TrkTrack& q = kv.second;
+    return q.cls == xw::OBJ_PEDESTRIAN && (c.src == "trk" ? static_cast<int>(q.id) == c.id : std::hypot(q.u - u, q.v - v) <= 1.2);
+  });
+}
+
 // 건너는 중 차마다 충돌 예상(12-08 세분화). 차도 좌표에서 차량은 +u 로, 차는 v 방향으로 움직인다.
 //   차로 L = 차의 u 범위(보이는 폭이 좁으면 car_assumed_width_m 로 넓힘). 차량 차체 = u_e ± self_radius_m.
 //   이미 차로 안: 지금 멈춰도(정지 거리 포함) 차체 앞끝이 L 에서 car_commit_margin_m 를 못 떨어짐 → "go"(계속 주행)
@@ -964,6 +984,9 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
   if (now - last_update_t_ > 0.5) clear_since_.reset();
   last_update_t_ = now;
   out_.before_road = false;
+  out_.road_quiet = false;
+  out_.road_open = false;
+  out_.lead_blocks = false;
   out_.hold = false;
   out_.speed_cap.reset();
   out_.assist = false;
@@ -1067,6 +1090,13 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
   // 출발 판단의 '차도 상태 앎': cloud 는 점군, perception 은 인지 결과, union 은 둘 다 신선한가. 인지 결과는 '못 봄'과 '없음'을
   // 구분해 주지 않으므로 탐지 거리 밖의 차는 없는 것으로 보인다(탐지 거리는 실차에서 확인할 것).
   const bool road_clear = !p_.watch_vehicles || (road_known_ && out_.cars.empty() && !(out_.car_unsure && p_.road_source != "cloud"));
+  // 차도 위에서 사람 앞에 서도 되는가. 차량을 보지 않는 설정이면 알 수 없다(false).
+  // 빠르게 걷는 사람이 '차량'으로 잡히면 바로 그 사람 앞에서 정지가 풀리므로, 추적기가 보행자로 보는 자리의 느린 물체는 뺀다.
+  const bool unsure = out_.car_unsure && p_.road_source != "cloud";
+  const bool no_car = p_.watch_vehicles && road_known_ &&
+                    std::all_of(out_.cars.begin(), out_.cars.end(), [this](const Car& c) { return isWalker(c); });
+  out_.road_quiet = no_car && !unsure;
+  out_.road_open = no_car && (!unsure || p_.person_stop_when_unsure);
 
   if (state_ == State::STOPPED) {
     out_.hold = true;
@@ -1092,8 +1122,9 @@ const CrosswalkMonitor::Output& CrosswalkMonitor::update(double now, const Input
     if (const auto c = findCandidate(in, target_)) out_.dist_to_stop = c->s_entry - p_.stop_offset_m - c->s_vehicle;
     const bool occ_clear = in.occ_points >= 0 && in.occ_points < p_.occupancy_min_points;
     // 신호를 인식했으면 신호를 따른다(초록 = 출발 가능, 빨강·노랑 = 대기). 아니면 현행 규칙.
+    out_.lead_blocks = leadBlocks(in);
     const bool clear = !in.depart_block.empty() ? false : sig == 3 ? true : (sig != 0 ? false
-                       : (!p_.wait_pedestrians || (occ_clear && out_.peds.empty())) && road_clear);
+                       : (!p_.wait_pedestrians || (occ_clear && out_.peds.empty())) && road_clear && !out_.lead_blocks);
     if (clear) {
       if (!clear_since_) clear_since_ = now;
     } else {
@@ -1249,6 +1280,8 @@ std::string CrosswalkMonitor::toJson() const
   j["trk_tracks"] = out_.trk_tracks;
   j["trk_coast"] = out_.trk_coast;
   j["car_unsure"] = out_.car_unsure;
+  j["road_open"] = out_.road_open;
+  j["lead_blocks"] = out_.lead_blocks;
   nlohmann::json shadow = nlohmann::json::array();
   for (const auto& c : out_.cars_shadow) shadow.push_back(carJson(c));
   j["cars_shadow"] = shadow;

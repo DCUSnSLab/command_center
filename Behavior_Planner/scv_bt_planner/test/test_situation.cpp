@@ -356,3 +356,31 @@ int main(int argc, char** argv)
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+// ---- 횡단 중 옆에서 들어오는 사람 ----
+TEST(Person, SideEntryStopsWhenPathsOverlap)
+{
+  Sim s; bool slow = false, stop = false;
+  // 2.0 m 앞(앞끝에서 1.4 m), 왼쪽 2.5 m 에서 1 m/s 로 경로를 향해 걷는다
+  for (int k = 0; k < 15; ++k) { const auto& o = s.step({ped(1, 2.0, 2.5 - 0.1 * k)}); slow |= o.side_cap.has_value(); stop |= o.side_stop; EXPECT_FALSE(o.oncoming); }
+  EXPECT_TRUE(slow); EXPECT_TRUE(stop);
+  // 반대쪽으로 빠져나가면 풀린다
+  bool last = true;
+  for (int k = 15; k < 60; ++k) last = s.step({ped(1, 2.0, 2.5 - 0.1 * k)}).side_stop;
+  EXPECT_FALSE(last);
+}
+
+TEST(Person, SideEntryIgnoresLeavingFarOrStanding)
+{
+  { Sim s; for (int k = 0; k < 20; ++k) EXPECT_FALSE(s.step({ped(1, 2.0, 1.2 + 0.1 * k)}).side); }   // 멀어짐
+  { Sim s; for (int k = 0; k < 10; ++k) EXPECT_FALSE(s.step({ped(1, 1.0, 9.0 - 0.1 * k)}).side); }    // 차가 먼저 지나감
+  { Sim s; for (int k = 0; k < 20; ++k) EXPECT_FALSE(s.step({ped(1, 2.0, 1.5)}).side); }              // 서 있음
+  { Sim s; for (int k = 0; k < 20; ++k) EXPECT_FALSE(s.step({ped(1, 8.0 - 0.1 * k, 0.5)}).side); }    // 마주 옴(다른 가지가 맡음)
+}
+
+TEST(Person, SideEntryFarAheadOnlySlows)
+{
+  Sim s; bool slow = false;
+  for (int k = 0; k < 10; ++k) { const auto& o = s.step({ped(1, 4.5, 3.0 - 0.1 * k)}); slow |= o.side_cap.has_value(); EXPECT_FALSE(o.side_stop); }
+  EXPECT_TRUE(slow);
+}
