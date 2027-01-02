@@ -175,7 +175,7 @@ BT::NodeStatus SafetyLimit::tick()
   const auto& e = ctx_.env.output();
   const auto& p = ctx_.person.output();
   // 횡단보도 가지: 접근 중(아직 인도)에는 전부, 출발해서 차도에 들어서기 전에는 정지만 건다.
-  // 차도 위에서는 환경 제한은 걸지 않고, 사람 앞 감속·정지는 접근 차량이 없는 것을 알 때만 건다(차가 보이면 바로 풀어 차도를 벗어난다).
+  // 차도 위에서는 환경 제한은 걸지 않고, 사람 앞 감속·정지는 person_limit_on_road 가 켜졌고 접근 차량이 없는 것을 알 때만 건다(차가 보이면 바로 풀어 차도를 벗어난다).
   // 차량 충돌 예상은 cross_speed 로 계산하므로 차가 있을 때는 속도 상한을 낮추지 않는다.
   const auto xw = ctx_.crosswalk.state();
   const bool in_xw = ctx_.crosswalk.active() && xw != CrosswalkMonitor::State::NONE;

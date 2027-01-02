@@ -324,9 +324,9 @@ private:
     declare_parameter("crosswalk.vision.suppress_lidar_in_fov", true);   // false = 비전은 보강만(라이다 점유 전역 유지)
     declare_parameter("crosswalk.approach_margin_m", 2.0);
     // 출발 조건(12-08 개정): 차량은 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상 = 차도에서 접근하는 차량.
-    declare_parameter("crosswalk.person_limit_on_road", true);   // 차도 위: 접근 차량이 없으면 사람 앞 감속·정지
+    declare_parameter("crosswalk.person_limit_on_road", false);  // true = 차도 위에서도 접근 차량이 없으면 사람 앞 감속·정지
     declare_parameter("crosswalk.person_stop_when_unsure", true);
-    declare_parameter("crosswalk.lead_room_m", 2.0);
+    declare_parameter("crosswalk.lead_room_m", -1.0);            // 음수 = 끔
     declare_parameter("crosswalk.wait_pedestrians", false);       // true = 폴리곤 점유·보행자가 비어야 출발(종전)
     declare_parameter("crosswalk.vehicle.enable", true);
     // 차량 판정 소스: union = 인지 모듈 물체 + 계획기 자체 점군 군집(기본) | perception = 인지 모듈만 | cloud = 점군만

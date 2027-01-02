@@ -103,7 +103,7 @@ bt_planner:
       unsure_stop_s: 2.0                 # 정지 거리 안에서 막 잡힌 사람: 다가오는지 알 때까지(길어야 이만큼) 선다
       pass_clear_m: 1.0                  # 마주 오던 사람이 차량 중심 뒤로 이만큼 지나간 뒤 출발
       lost_hold_s: 3.0                   # 마주 오던 사람이 지나가기 전에 사라지면 이만큼 위치를 예상해 감속·정지
-      side_walk_speed: 0.3               # 아래 side_* 는 횡단보도를 건너는 중에만: 경로를 가로지르는 속도가 이 이상인 사람
+      side_walk_speed: 0.3               # 아래 side_* 는 crosswalk.person_limit_on_road 가 켜졌고 횡단 중일 때만: 경로를 가로지르는 속도가 이 이상인 사람
       side_half_m: 0.9                   # 이 반폭 띠를 지나는 시간이 차와 겹치면 대상
       side_range_m: 5.0
       side_stop_gap_m: 2.0               # 겹칠 것 같고 앞끝에서 이보다 가까우면 정지, 그 밖은 oncoming_speed 로 감속
@@ -150,9 +150,9 @@ bt_planner:
       approach_margin_m: 2.0             # 폴리곤 + 이 거리 안 검출 = 접근 중 보행자
       # 출발 조건(12-08 개정): 주행 영역이 인도라 횡단보도는 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상은
       # 차도에서 접근하는 차량이고, 횡단보도 위 보행자는 함께 건너는 상대다(회피는 지역 경로계획 몫).
-      person_stop_when_unsure: true      # 차도 위: 확인된 접근 차량이 있을 때만 사람 앞 정지를 푼다. false = 차일 수도 있는 물체만 있어도 푼다
-      lead_room_m: 2.0                   # 출발 전: 앞사람을 따라잡지 않고 차도를 벗어날 여유 [m]. 음수 = 끔
-      person_limit_on_road: true         # 차도 위에서도 접근 차량이 없으면 사람 앞에서 감속·정지. false = 차도 위에서는 걸지 않는다(종전)
+      person_stop_when_unsure: true      # person_limit_on_road 가 켜졌을 때만: 확인된 접근 차량이 있을 때만 사람 앞 정지를 푼다. false = 차일 수도 있는 물체만 있어도 푼다
+      lead_room_m: -1.0                  # 출발 전: 앞사람을 따라잡지 않고 차도를 벗어날 여유 [m]. 음수 = 끔(기본), 켤 때 시험값 2.0
+      person_limit_on_road: false        # true = 차도 위에서도 접근 차량이 없으면 사람 앞에서 감속·정지. false = 차도 위에서는 걸지 않는다(기본)
       wait_pedestrians: false            # true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙, 차도 주행 관점)
       vehicle:
         enable: true                     # 정지선: 접근 차량 없음이 clear_hold_s 연속이어야 출발. 건너는 중: 접근 차량이 있으면 정지

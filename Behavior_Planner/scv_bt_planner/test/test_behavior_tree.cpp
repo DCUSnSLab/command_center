@@ -515,7 +515,11 @@ RoadRun onRoad(Fixture& f, double px, double py, double vx, double vy, std::opti
   r.hold = f.ctx.situation_hold; r.cap = f.ctx.speed_cap.value_or(9.0); r.quiet = f.ctx.crosswalk.output().road_quiet; r.reason = f.ctx.limit_reason;
   return r;
 }
-void crossingFixture(Fixture& f) { f.mission(straight(7), 3, 3.0); withCrosswalk(f, 10.9); }
+void crossingFixture(Fixture& f, bool limit_on_road = true)
+{
+  f.mission(straight(7), 3, 3.0); withCrosswalk(f, 10.9);
+  if (limit_on_road) { auto cp = f.ctx.crosswalk.params(); cp.person_limit_on_road = true; f.ctx.crosswalk.setParams(cp); }
+}
 }  // namespace
 
 TEST(Tree, PersonStopsVehicleOnRoadOnlyWhenNoCar)
@@ -526,8 +530,17 @@ TEST(Tree, PersonStopsVehicleOnRoadOnlyWhenNoCar)
     EXPECT_FALSE(r.quiet); EXPECT_FALSE(r.hold) << "차가 오면 사람 때문에 차도에 서지 않는다"; EXPECT_DOUBLE_EQ(r.cap, 1.0); }
   { Fixture f; crossingFixture(f); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt, "stale 1.2s");
     EXPECT_FALSE(r.quiet); EXPECT_FALSE(r.hold) << "차도 상태를 모르면 종전대로 건넌다"; }
-  { Fixture f; crossingFixture(f); auto cp = f.ctx.crosswalk.params(); cp.person_limit_on_road = false; f.ctx.crosswalk.setParams(cp);
-    const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt); EXPECT_FALSE(r.hold) << "끄면 종전 동작"; EXPECT_DOUBLE_EQ(r.cap, 1.0); }
+}
+
+// 차도 위 사람 제한과 출발 전 여유 확인은 기본으로 꺼져 있다: 앞에서 오는 사람·옆에서 들어오는 사람 모두 서지 않고 마저 건넌다
+TEST(Tree, PersonLimitOnRoadIsOffByDefault)
+{
+  const CrosswalkMonitor::Params d;
+  EXPECT_FALSE(d.person_limit_on_road); EXPECT_LT(d.lead_room_m, 0.0);
+  { Fixture f; crossingFixture(f, false); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt);
+    EXPECT_FALSE(r.hold); EXPECT_DOUBLE_EQ(r.cap, 1.0); }
+  { Fixture f; crossingFixture(f, false); const auto r = onRoad(f, 15.0, 2.6, 0.0, -1.0, std::nullopt, "", 1.0);
+    EXPECT_TRUE(f.ctx.person.output().side_stop); EXPECT_FALSE(r.hold); EXPECT_DOUBLE_EQ(r.cap, 1.0); }
 }
 
 // 미확인 차: 20 m 밖에 갓 나타난 물체 하나(움직임 미정) → 사람 앞 정지 유지, 끄면 종전처럼 푼다

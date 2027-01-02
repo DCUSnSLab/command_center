@@ -141,8 +141,8 @@ public:
     // --- 출발 조건(12-08 개정) ---
     bool wait_pedestrians = false;        // true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙)
     bool person_stop_when_unsure = true;  // 차도 위: 확인되지 않은 물체(car_unsure)만 있으면 사람 앞 정지를 유지. false = 그때도 푼다
-    double lead_room_m = 2.0;             // 출발 전: 같은 방향으로 걷는 앞사람과 차도 끝에서도 이만큼 떨어질 수 있을 때만 출발. < 0 = 끔
-    bool person_limit_on_road = true;     // 차도 위에서도 접근 차량이 없으면 사람 앞 감속·정지를 건다. false = 종전(차도 위에서는 걸지 않음)
+    double lead_room_m = -1.0;            // 출발 전: 같은 방향으로 걷는 앞사람과 차도 끝에서도 이만큼 떨어질 수 있을 때만 출발(시험값 2.0). < 0 = 끔(기본)
+    bool person_limit_on_road = false;    // true = 차도 위에서도 접근 차량이 없으면 사람 앞 감속·정지를 건다. false = 차도 위에서는 걸지 않음(기본)
     bool watch_vehicles = true;           // 차도(폴리곤을 도로 방향으로 늘린 띠)에서 접근하는 물체를 본다
     double car_watch_range_m = 25.0;      // 폴리곤 옆 가장자리에서 도로 방향으로 보는 거리
     double car_edge_margin_m = 0.3;       // 차도 띠를 진입·진출 가장자리에서 이만큼 줄인다(인도 쪽 물체 제외)
