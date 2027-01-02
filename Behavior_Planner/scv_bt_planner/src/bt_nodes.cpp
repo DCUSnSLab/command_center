@@ -174,21 +174,28 @@ BT::NodeStatus SafetyLimit::tick()
 {
   const auto& e = ctx_.env.output();
   const auto& p = ctx_.person.output();
-  // 횡단보도 가지: 접근 중(아직 인도)에는 전부, 출발해서 차도에 들어서기 전에는 정지만, 차도 위에서는 걸지 않는다(차도에 서지 않게).
-  // 횡단 속도 상한은 충돌 예상과 같은 값이어야 하므로 출발 뒤에는 낮추지 않는다.
+  // 횡단보도 가지: 접근 중(아직 인도)에는 전부, 출발해서 차도에 들어서기 전에는 정지만 건다.
+  // 차도 위에서는 환경 제한은 걸지 않고, 사람 앞 감속·정지는 person_limit_on_road 가 켜졌고 접근 차량이 없는 것을 알 때만 건다(차가 보이면 바로 풀어 차도를 벗어난다).
+  // 차량 충돌 예상은 cross_speed 로 계산하므로 차가 있을 때는 속도 상한을 낮추지 않는다.
   const auto xw = ctx_.crosswalk.state();
   const bool in_xw = ctx_.crosswalk.active() && xw != CrosswalkMonitor::State::NONE;
-  if (in_xw && !ctx_.crosswalk.output().before_road) { last_why_.clear(); return BT::NodeStatus::SUCCESS; }
+  const bool on_road = in_xw && !ctx_.crosswalk.output().before_road;
+  const bool crossing = in_xw && xw == CrosswalkMonitor::State::CROSSING && ctx_.crosswalk.params().person_limit_on_road;
+  if (on_road && !(crossing && ctx_.crosswalk.output().road_open)) { last_why_.clear(); return BT::NodeStatus::SUCCESS; }
   const bool caps = !in_xw || xw == CrosswalkMonitor::State::APPROACH;
   auto cap = [&](double v, const std::string& why) {
     if (!ctx_.speed_cap || v < *ctx_.speed_cap) { ctx_.speed_cap = v; ctx_.limit_reason = why; }
   };
   if (caps && e.unsafe()) cap(ctx_.env.params().slow_speed, e.reason());
-  if (caps && p.oncoming_cap) cap(*p.oncoming_cap, "person_oncoming");
-  if (caps && p.follow_cap) cap(*p.follow_cap, "person_ahead");
+  const bool person_caps = caps || on_road;
+  if (person_caps && p.oncoming_cap) cap(*p.oncoming_cap, "person_oncoming");
+  // 확인되지 않은 물체가 차일 수도 있으면 앞사람 뒤에서 느리게 가지 않는다(정지 조건이 아니면 차도를 빨리 벗어난다)
+  if (person_caps && p.follow_cap && (!on_road || ctx_.crosswalk.output().road_quiet)) cap(*p.follow_cap, "person_ahead");
+  if (on_road && p.side_cap) cap(*p.side_cap, "person_crossing");
   std::string why;
-  if (e.stop()) why = e.reason();
+  if (!on_road && e.stop()) why = e.reason();
   else if (p.stop) why = "person_close";
+  else if (crossing && p.side_stop) why = "person_crossing";
   if (why.empty()) { last_why_.clear(); return BT::NodeStatus::SUCCESS; }
   ctx_.situation_hold = true;
   ctx_.limit_reason = why;
@@ -214,6 +221,9 @@ BT::NodeStatus CrosswalkStop::tick()
   }
   ctx_.crosswalk_in.path = ctx_.mapPath(ctx_.crosswalk_in.pose);
   ctx_.crosswalk_in.depart_block = ctx_.env.output().departBlock();
+  ctx_.crosswalk_in.lead.reset();
+  if (const auto& a = ctx_.person.output().ahead; a && a->vel_ok && a->v_along >= 0.2)
+    ctx_.crosswalk_in.lead = CrosswalkMonitor::Input::Lead{a->gap, a->v_along};
   const auto& o = m.update(ctx_.now, ctx_.crosswalk_in);
   ctx_.crosswalk_log = o.log;
   if (o.speed_cap) ctx_.speed_cap = o.speed_cap;

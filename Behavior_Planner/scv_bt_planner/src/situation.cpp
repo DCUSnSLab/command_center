@@ -147,6 +147,7 @@ void PersonMonitor::reset()
   stop_latched_ = false;
   follow_v_.reset();
   unsure_since_.reset();
+  side_t_ = -1e9;
   vehicle_near_ = false;
 }
 
@@ -240,6 +241,17 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
       q.v_along = tr.vm.x * f->dir.x + tr.vm.y * f->dir.y;
       q.vel_ok = true;
     }
+    // 옆에서 들어오는 사람: 그 사람이 차 폭 띠를 지나는 시간과 차가 그 자리를 지나는 시간이 겹치는가
+    if (q.vel_ok && q.gap > -0.3 && q.gap <= p_.side_range_m) {
+      const double v_lat = -tr.vm.x * f->dir.y + tr.vm.y * f->dir.x;
+      if (std::fabs(v_lat) >= p_.side_walk_speed) {
+        const double a = (band_lo - p_.side_half_m - q.lateral) / v_lat, b = (band_hi + p_.side_half_m - q.lateral) / v_lat;
+        const double t0 = std::max(0.0, std::min(a, b)), t1 = std::max(a, b);
+        const double v = std::max(in.cruise_speed, 0.3);
+        const double e0 = std::max(0.0, q.gap) / v, e1 = (q.gap + 2.0 * p_.front_m + 0.5) / v;
+        if (t1 >= 0.0 && t0 <= e1 + p_.side_time_margin_s && e0 <= t1 + p_.side_time_margin_s && (!out_.side || q.gap < out_.side->gap)) out_.side = q;
+      }
+    }
     const bool in_band = inBand(q.lateral, p_.corridor_half_m + (tr.in_way ? p_.corridor_hyst_m : 0.0));
     const bool in_way = in_band && f->s > ego->s && q.gap <= p_.range_m;
     // 서 있는 차 옆을 지나는 중: 뒤끝을 벗어날 때까지는 움직이지 않는다
@@ -302,6 +314,12 @@ const PersonMonitor::Output& PersonMonitor::update(double now, const Input& in)
     unsure_t_ = now;
   }
   out_.stop = stop_latched_ || lost_close || (unsure && now - *unsure_since_ < p_.unsure_stop_s);
+
+  if (out_.side) {
+    out_.side_cap = p_.oncoming_speed;
+    if (out_.side->gap < p_.side_stop_gap_m) side_t_ = now;
+  }
+  out_.side_stop = now - side_t_ < p_.side_release_s;
 
   if (!out_.ahead || out_.ahead->gap > p_.follow_range_m) follow_v_.reset();
   if (out_.ahead) {

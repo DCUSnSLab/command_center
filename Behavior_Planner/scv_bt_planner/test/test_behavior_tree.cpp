@@ -486,6 +486,132 @@ TEST(Tree, UnsafeEnvironmentBlocksDepartureButNotCrossing)
   EXPECT_FALSE(f.ctx.situation_hold) << "차도 위에서는 서지 않고 마저 건넌다";
 }
 
+namespace {
+// 횡단 중(차량 중심 x=13, 횡단보도 x∈[12,16]) 사람 한 명과 차 한 대(car_v0 = 도로 방향 거리, 없으면 nullopt)를 0.1 s 마다 넣는다
+struct RoadRun { bool hold = false; double cap = 9.0; bool quiet = true; std::string reason; };
+RoadRun onRoad(Fixture& f, double px, double py, double vx, double vy, std::optional<double> car_y, const std::string& state = "", double sec = 1.5)
+{
+  auto cp = f.ctx.crosswalk.params();
+  cp.watch_vehicles = true; cp.wait_pedestrians = false; cp.road_source = "perception"; cp.cross_speed = 1.0;
+  f.ctx.crosswalk.setParams(cp);
+  f.ctx.crosswalk_in.speed = 0.0; f.ctx.person_in.state = "";
+  double t = 100.0;
+  auto step = [&](double x, std::vector<xw::TrackedObj> objs, const std::string& st) {
+    f.ctx.pose = Pose2D{x, 0.0, 0.0}; f.ctx.crosswalk_in.pose = f.ctx.person_in.pose = xw::Pt{x, 0.0};
+    f.ctx.person_in.path = f.ctx.mapPath(f.ctx.person_in.pose);
+    xw::ObjFrame fr; fr.t = t; fr.objs = objs; for (auto& o : fr.objs) o.cf = o.c;
+    f.ctx.person_in.frames = {fr};
+    f.ctx.crosswalk_in.obj_state = st; f.ctx.crosswalk_in.obj_frames = st.empty() ? std::vector<xw::ObjFrame>{fr} : std::vector<xw::ObjFrame>{};
+    f.tick(t); t += 0.1;
+  };
+  while (f.ctx.crosswalk.state() != CrosswalkMonitor::State::CROSSING && t < 110.0) step(10.9, {}, "");
+  EXPECT_EQ(f.ctx.crosswalk.state(), CrosswalkMonitor::State::CROSSING);
+  RoadRun r;
+  for (int k = 0; k <= static_cast<int>(sec * 10); ++k) {
+    std::vector<xw::TrackedObj> v(1); v[0].id = 7; v[0].cls = xw::OBJ_PEDESTRIAN; v[0].c = {px + vx * 0.1 * k, py + vy * 0.1 * k};
+    if (car_y) { xw::TrackedObj c; c.id = 9; c.cls = xw::OBJ_VEHICLE; c.c = {13.0, *car_y - 0.6 * k}; v.push_back(c); }
+    step(13.0, v, state);
+  }
+  r.hold = f.ctx.situation_hold; r.cap = f.ctx.speed_cap.value_or(9.0); r.quiet = f.ctx.crosswalk.output().road_quiet; r.reason = f.ctx.limit_reason;
+  return r;
+}
+void crossingFixture(Fixture& f, bool limit_on_road = true)
+{
+  f.mission(straight(7), 3, 3.0); withCrosswalk(f, 10.9);
+  if (limit_on_road) { auto cp = f.ctx.crosswalk.params(); cp.person_limit_on_road = true; f.ctx.crosswalk.setParams(cp); }
+}
+}  // namespace
+
+TEST(Tree, PersonStopsVehicleOnRoadOnlyWhenNoCar)
+{
+  { Fixture f; crossingFixture(f); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt);
+    EXPECT_TRUE(r.quiet); EXPECT_TRUE(r.hold); EXPECT_EQ(r.reason, "person_close"); EXPECT_DOUBLE_EQ(r.cap, 0.5); }
+  { Fixture f; crossingFixture(f); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, 25.0);
+    EXPECT_FALSE(r.quiet); EXPECT_FALSE(r.hold) << "차가 오면 사람 때문에 차도에 서지 않는다"; EXPECT_DOUBLE_EQ(r.cap, 1.0); }
+  { Fixture f; crossingFixture(f); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt, "stale 1.2s");
+    EXPECT_FALSE(r.quiet); EXPECT_FALSE(r.hold) << "차도 상태를 모르면 종전대로 건넌다"; }
+}
+
+// 차도 위 사람 제한과 출발 전 여유 확인은 기본으로 꺼져 있다: 앞에서 오는 사람·옆에서 들어오는 사람 모두 서지 않고 마저 건넌다
+TEST(Tree, PersonLimitOnRoadIsOffByDefault)
+{
+  const CrosswalkMonitor::Params d;
+  EXPECT_FALSE(d.person_limit_on_road); EXPECT_LT(d.lead_room_m, 0.0);
+  { Fixture f; crossingFixture(f, false); const auto r = onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt);
+    EXPECT_FALSE(r.hold); EXPECT_DOUBLE_EQ(r.cap, 1.0); }
+  { Fixture f; crossingFixture(f, false); const auto r = onRoad(f, 15.0, 2.6, 0.0, -1.0, std::nullopt, "", 1.0);
+    EXPECT_TRUE(f.ctx.person.output().side_stop); EXPECT_FALSE(r.hold); EXPECT_DOUBLE_EQ(r.cap, 1.0); }
+}
+
+// 미확인 차: 20 m 밖에 갓 나타난 물체 하나(움직임 미정) → 사람 앞 정지 유지, 끄면 종전처럼 푼다
+TEST(Tree, UnsureCarKeepsPersonStop)
+{
+  for (const bool keep : {true, false}) {
+    Fixture f; crossingFixture(f);
+    auto cp = f.ctx.crosswalk.params(); cp.person_stop_when_unsure = keep; f.ctx.crosswalk.setParams(cp);
+    onRoad(f, 16.5, 0.4, -1.0, 0.0, std::nullopt);
+    const double t0 = f.ctx.now;
+    for (int k = 1; k <= 3; ++k) {
+      xw::TrackedObj a; a.id = 7; a.cls = xw::OBJ_PEDESTRIAN; a.c = a.cf = {15.0 - 0.1 * k, 0.4};
+      xw::TrackedObj c; c.id = 9; c.cls = xw::OBJ_VEHICLE; c.c = c.cf = {13.0, 20.0};
+      xw::ObjFrame fr; fr.t = t0 + 0.1 * k; fr.objs = {a, c};
+      f.ctx.person_in.frames = {fr}; f.ctx.crosswalk_in.obj_frames = {fr};
+      f.tick(fr.t);
+    }
+    EXPECT_TRUE(f.ctx.crosswalk.output().car_unsure);
+    EXPECT_FALSE(f.ctx.crosswalk.output().road_quiet);
+    EXPECT_EQ(f.ctx.situation_hold, keep);
+  }
+}
+
+// 같은 방향 앞사람: 차도(x 12~16)를 벗어나기 전에 따라잡으면 출발을 미루고, 충분히 멀거나 끄면 출발한다
+TEST(Tree, LeadPersonDelaysDepartureUntilRoom)
+{
+  auto run = [](double room, double x0, double speed, double sec) {
+    Fixture f; crossingFixture(f);
+    auto cp = f.ctx.crosswalk.params();
+    cp.watch_vehicles = true; cp.wait_pedestrians = false; cp.road_source = "perception"; cp.cross_speed = 1.0; cp.lead_room_m = room;
+    f.ctx.crosswalk.setParams(cp);
+    f.ctx.crosswalk_in.speed = 0.0; f.ctx.person_in.state = ""; f.ctx.crosswalk_in.obj_state = "";
+    f.ctx.pose = Pose2D{10.9, 0.0, 0.0}; f.ctx.crosswalk_in.pose = f.ctx.person_in.pose = xw::Pt{10.9, 0.0};
+    f.ctx.person_in.path = f.ctx.mapPath(f.ctx.person_in.pose);
+    bool blocked = false;
+    for (int k = 0; k <= static_cast<int>(sec * 10); ++k) {
+      xw::TrackedObj o; o.id = 7; o.cls = xw::OBJ_PEDESTRIAN; o.c = o.cf = {x0 + speed * 0.1 * k, 0.0};
+      xw::ObjFrame fr; fr.t = 100.0 + 0.1 * k; fr.objs = {o};
+      f.ctx.person_in.frames = {fr}; f.ctx.crosswalk_in.obj_frames = {fr};
+      f.tick(fr.t);
+      blocked = blocked || f.ctx.crosswalk.output().lead_blocks;
+      if (f.ctx.crosswalk.state() == CrosswalkMonitor::State::CROSSING) return std::make_pair(true, blocked);
+    }
+    return std::make_pair(false, blocked);
+  };
+  EXPECT_EQ(run(2.0, 12.5, 0.3, 6.0), std::make_pair(false, true));
+  EXPECT_EQ(run(-1.0, 12.5, 0.3, 6.0), std::make_pair(true, false));
+  EXPECT_EQ(run(2.0, 12.5, 0.5, 15.0), std::make_pair(true, true)) << "앞사람이 멀어지면 출발";
+  EXPECT_TRUE(run(2.0, 12.5, 0.0, 8.0).first) << "서 있는 사람 때문에 영영 묶이지 않는다";
+}
+
+TEST(Tree, SideEntryStopsOnRoadButNotOnSidewalk)
+{
+  Fixture f; crossingFixture(f);
+  const auto r = onRoad(f, 15.0, 2.6, 0.0, -1.0, std::nullopt, "", 1.0);
+  EXPECT_TRUE(r.hold); EXPECT_EQ(r.reason, "person_crossing");
+  // 2 m/s 로 빠르게 건너 '차량' 기준을 넘는 보행자여도 정지가 풀리지 않는다
+  Fixture h; crossingFixture(h);
+  const auto q = onRoad(h, 15.0, 4.5, 0.0, -2.0, std::nullopt, "", 1.6);
+  EXPECT_TRUE(q.quiet); EXPECT_TRUE(q.hold);
+  // 인도(횡단보도 없음)에서는 옆 진입 판단을 쓰지 않는다
+  Fixture g; g.mission(straight(7), 1, 3.0);
+  g.ctx.map_origin_utm = std::make_pair(0.0, 0.0); g.ctx.person_in.state = ""; g.ctx.person_in.pose = xw::Pt{0.0, 0.0};
+  g.ctx.person_in.path = g.ctx.mapPath(g.ctx.person_in.pose);
+  for (int k = 0; k <= 9; ++k) {
+    xw::TrackedObj o; o.id = 7; o.cls = xw::OBJ_PEDESTRIAN; o.c = o.cf = {2.0, 2.6 - 0.1 * k};
+    xw::ObjFrame fr; fr.t = 100.0 + 0.1 * k; fr.objs = {o}; g.ctx.person_in.frames = {fr}; g.tick(fr.t);
+  }
+  EXPECT_TRUE(g.ctx.person.output().side_stop); EXPECT_FALSE(g.ctx.situation_hold);
+}
+
 TEST(Tree, CrosswalkPolygonStopsAndHolds)
 {
   Fixture f;

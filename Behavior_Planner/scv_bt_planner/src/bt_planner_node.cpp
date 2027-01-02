@@ -222,6 +222,12 @@ private:
     declare_parameter("person.unsure_stop_s", p.unsure_stop_s);
     declare_parameter("person.pass_clear_m", p.pass_clear_m);
     declare_parameter("person.lost_hold_s", p.lost_hold_s);
+    declare_parameter("person.side_walk_speed", p.side_walk_speed);
+    declare_parameter("person.side_half_m", p.side_half_m);
+    declare_parameter("person.side_range_m", p.side_range_m);
+    declare_parameter("person.side_stop_gap_m", p.side_stop_gap_m);
+    declare_parameter("person.side_time_margin_s", p.side_time_margin_s);
+    declare_parameter("person.side_release_s", p.side_release_s);
     declare_parameter("person.follow_range_m", p.follow_range_m);
     declare_parameter("person.follow_gap_m", p.follow_gap_m);
     declare_parameter("person.follow_gain", p.follow_gain);
@@ -262,6 +268,12 @@ private:
     p.unsure_stop_s = d("person.unsure_stop_s");
     p.pass_clear_m = d("person.pass_clear_m");
     p.lost_hold_s = d("person.lost_hold_s");
+    p.side_walk_speed = d("person.side_walk_speed");
+    p.side_half_m = d("person.side_half_m");
+    p.side_range_m = d("person.side_range_m");
+    p.side_stop_gap_m = d("person.side_stop_gap_m");
+    p.side_time_margin_s = d("person.side_time_margin_s");
+    p.side_release_s = d("person.side_release_s");
     p.follow_range_m = d("person.follow_range_m");
     p.follow_gap_m = d("person.follow_gap_m");
     p.follow_gain = d("person.follow_gain");
@@ -312,6 +324,9 @@ private:
     declare_parameter("crosswalk.vision.suppress_lidar_in_fov", true);   // false = 비전은 보강만(라이다 점유 전역 유지)
     declare_parameter("crosswalk.approach_margin_m", 2.0);
     // 출발 조건(12-08 개정): 차량은 인도 → 횡단보도 → 인도로 건넌다. 기다리는 대상 = 차도에서 접근하는 차량.
+    declare_parameter("crosswalk.person_limit_on_road", false);  // true = 차도 위에서도 접근 차량이 없으면 사람 앞 감속·정지
+    declare_parameter("crosswalk.person_stop_when_unsure", true);
+    declare_parameter("crosswalk.lead_room_m", -1.0);            // 음수 = 끔
     declare_parameter("crosswalk.wait_pedestrians", false);       // true = 폴리곤 점유·보행자가 비어야 출발(종전)
     declare_parameter("crosswalk.vehicle.enable", true);
     // 차량 판정 소스: union = 인지 모듈 물체 + 계획기 자체 점군 군집(기본) | perception = 인지 모듈만 | cloud = 점군만
@@ -409,6 +424,9 @@ private:
     cp.use_detections = xw_use_pcdet_ || xw_vis_enable_;
     cp.self_radius_m = get_parameter("crosswalk.self_radius_m").as_double();
     cp.wait_pedestrians = get_parameter("crosswalk.wait_pedestrians").as_bool();
+    cp.person_limit_on_road = get_parameter("crosswalk.person_limit_on_road").as_bool();
+    cp.person_stop_when_unsure = get_parameter("crosswalk.person_stop_when_unsure").as_bool();
+    cp.lead_room_m = get_parameter("crosswalk.lead_room_m").as_double();
     cp.watch_vehicles = get_parameter("crosswalk.vehicle.enable").as_bool();
     cp.car_watch_range_m = get_parameter("crosswalk.vehicle.watch_range_m").as_double();
     cp.car_edge_margin_m = get_parameter("crosswalk.vehicle.edge_margin_m").as_double();
@@ -755,6 +773,9 @@ private:
     j["oncoming"] = p.oncoming ? person(*p.oncoming) : nlohmann::json();
     j["ahead"] = p.ahead ? person(*p.ahead) : nlohmann::json();
     j["person_stop"] = p.stop;
+    j["side"] = p.side ? person(*p.side) : nlohmann::json();
+    j["side_stop"] = p.side_stop;
+    j["limit"] = ctx_.limit_reason;
     j["person_lost"] = p.lost;
     j["overtake"] = p.ahead ? nlohmann::json{{"ok", p.overtake_ok}, {"why", p.overtake_why}} : nlohmann::json();
     j["speed_cap"] = ctx_.speed_cap ? nlohmann::json(r2(*ctx_.speed_cap)) : nlohmann::json();

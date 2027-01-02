@@ -140,6 +140,9 @@ public:
     double self_radius_m = 0.8;   // 차량 자신(base_link 기준 원) 안의 점·셀은 점유로 세지 않는다
     // --- 출발 조건(12-08 개정) ---
     bool wait_pedestrians = false;        // true = 폴리곤 점유·보행자 검출이 비어야 출발(종전 규칙)
+    bool person_stop_when_unsure = true;  // 차도 위: 확인되지 않은 물체(car_unsure)만 있으면 사람 앞 정지를 유지. false = 그때도 푼다
+    double lead_room_m = -1.0;            // 출발 전: 같은 방향으로 걷는 앞사람과 차도 끝에서도 이만큼 떨어질 수 있을 때만 출발(시험값 2.0). < 0 = 끔(기본)
+    bool person_limit_on_road = false;    // true = 차도 위에서도 접근 차량이 없으면 사람 앞 감속·정지를 건다. false = 차도 위에서는 걸지 않음(기본)
     bool watch_vehicles = true;           // 차도(폴리곤을 도로 방향으로 늘린 띠)에서 접근하는 물체를 본다
     double car_watch_range_m = 25.0;      // 폴리곤 옆 가장자리에서 도로 방향으로 보는 거리
     double car_edge_margin_m = 0.3;       // 차도 띠를 진입·진출 가장자리에서 이만큼 줄인다(인도 쪽 물체 제외)
@@ -218,6 +221,8 @@ public:
   };
   struct Input {
     std::optional<xw::Pt> pose;           // 차량 map 좌표 (미상이면 STOPPED 는 정지 유지)
+    struct Lead { double gap = 0.0, speed = 0.0; };   // 앞끝에서의 거리 [m], 경로 방향 속도 [m/s]
+    std::optional<Lead> lead;             // 같은 방향으로 걷는 앞사람(서 있는 사람은 넣지 않는다)
     std::vector<xw::Pt> path;             // 경로 polyline(map): 직전 통과 노드, 현재 목표, 이후 노드 ...
     int occ_points = -1;                  // watchPolygon 확장 영역 안 점·셀 수. -1 = 미상(오래됨·소스 없음) → '비어 있지 않음'
     std::optional<double> speed;          // 차량 속도 [m/s] (신선한 것만). nullopt = 미상 → min_stop 은 명령 시점부터
@@ -238,6 +243,9 @@ public:
   struct Output {
     State state = State::NONE;
     bool hold = false;                    // 정지 명령 유지
+    bool road_open = false;               // 차도 입력이 신선하고 확인된 접근 차량이 없음(미확인 물체는 있을 수 있음) — 사람 앞 정지 조건
+    bool lead_blocks = false;             // 앞사람 때문에 차도를 제때 못 벗어날 것 같아 출발을 미루는 중
+    bool road_quiet = false;              // 차도 상태를 알고(입력 신선) 접근 차량이 없음 — 차도 위에서 사람 앞에 서도 되는 조건
     bool before_road = false;           // 접근 중이거나, 출발했지만 아직 차도에 들어서지 않음 — 이때는 환경·사람 정지를 그대로 건다
     std::optional<double> speed_cap;      // APPROACH/CROSSING 최고 속도
     bool assist = false;                  // 이번 틱 assist 요청 발행
@@ -344,6 +352,8 @@ private:
   void updateRoad(const Input& in);
   void updateTrk(const Input& in);    // 트래커 물체 → trk_cars_ (점군 경로와 같은 판정 규칙)
   std::string carsText() const;
+  bool leadBlocks(const Input& in) const; // 지금 출발하면 차도 끝 전에 앞사람을 따라잡는가
+  bool isWalker(const Car& c) const;      // 차량으로 잡힌 느린 물체가 사실은 추적 중인 보행자인가
   bool assessCars(const Input& in);   // CROSSING: 차마다 act 를 채우고 정지 대상이 있으면 true
   std::optional<Candidate> findCandidate(const Input& in, int only_idx) const;
   void enter(State s, double now, const std::string& why);
